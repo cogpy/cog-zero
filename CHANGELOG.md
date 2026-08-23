@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-08-23
+
+### Fixed
+
+- Python packaging smoke now correctly validates `Requires-Dist` metadata and
+  accepts editable installs for local workspaces.
+
 ## [3.1.0] - 2026-08-20
 
 ### Added
@@ -59,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Multi-OS CI (Linux/macOS/Windows), fuzz and benchmark coverage, standalone CLI
   enhancements.
 
-[Unreleased]: https://github.com/cogpy/cog-zero/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/cogpy/cog-zero/compare/v3.2.0...HEAD
+[3.2.0]: https://github.com/cogpy/cog-zero/releases/tag/v3.2.0
 [3.1.0]: https://github.com/cogpy/cog-zero/releases/tag/v3.1.0
 [3.0.0]: https://github.com/cogpy/cog-zero/releases/tag/v3.0.0
