@@ -41,6 +41,7 @@ static inline bool _cog0_stdout_is_tty() { return isatty(fileno(stdout)) != 0; }
 #endif
 
 #include "cog0/Agent.h"
+#include "cog0/GenerativeVerifier.h"
 #include "cog0/CognitiveOperators.h"
 #include "cog0/Logger.h"
 #include "cog0/MonitoringServer.h"
@@ -132,6 +133,7 @@ CliArgs parseArgs(int argc, char** argv) {
                 "  load-cartridge <s> <f> Load subsystem Action-Logic binary cartridge\n"
                 "  psi-status             Show OpenPsi urges, modulators, emotion & active goal\n"
                 "  ghost-rule <t>|<p>=><r> Register a live GHOST dialogue rule\n"
+                "  verify-gen [repo_root] Run 4-source pure-C++ anti-mock & generativity audit\n"
                 "  train-cortex <q> => <a> Online-train TinyCortexNN in-process\n"
                 "  save-cortex <file>     Save TinyCortexNN binary checkpoint\n"
                 "  load-cortex <file>     Load TinyCortexNN binary checkpoint\n"
@@ -205,7 +207,7 @@ static const char* const s_rlWords[] = {
     "help", "import", "infer", "knowledge", "link", "load", "load-cartridge", "load-cortex",
     "mode", "monitor", "percept", "persona", "physis", "predict", "pretrain", "prove",
     "psi-status", "query", "quit", "rule", "run", "save", "save-cartridge", "save-cortex",
-    "status", "story", "task", "tokenize", "train-cortex", nullptr
+    "status", "story", "task", "tokenize", "train-cortex", "verify-gen", nullptr
 };
 
 static char* rl_generator(const char* text, int state) {
@@ -342,6 +344,7 @@ void printHelp() {
         "  psi-status                     Show OpenPsi urges, modulators, emotion & goal\n"
         "  ghost-rule <topic> | <pat> => <reply>\n"
         "                                 Add a live GHOST dialogue rule\n"
+        "  verify-gen [repo_root]         Run 4-source pure-C++ anti-mock & generativity audit\n"
         "  train-cortex <q> => <a>        Online-train TinyCortexNN in-process\n"
         "  save-cortex <file>             Save TinyCortexNN binary checkpoint\n"
         "  load-cortex <file>             Load TinyCortexNN binary checkpoint\n"
@@ -725,15 +728,32 @@ bool executeCommand(const std::string& line,
                       << " (rent=" << rep.rentCollected << ")\n";
         }
     } else if (cmd == "evolve") {
-        // Synthesize a compact symbolic threshold rule from live examples (AND-gate demo)
-        std::vector<EvolutionExample> ds = {
-            {{0.0, 0.0}, 0.0}, {{0.0, 1.0}, 0.0},
-            {{1.0, 0.0}, 0.0}, {{1.0, 1.0}, 1.0}
-        };
+        std::string modeArg;
+        iss >> modeArg;
+        std::vector<EvolutionExample> ds;
+        std::vector<std::string> varNames;
+        std::string sourceDesc;
+
+        auto liveConcepts = agent.atomStore().snapshotConcepts();
+        if (modeArg != "demo" && liveConcepts.size() >= 4) {
+            varNames = {"Strength", "Confidence", "STI"};
+            for (const auto& c : liveConcepts) {
+                double target = (c.strength * c.confidence >= 0.55 && c.sti >= 0.30) ? 1.0 : 0.0;
+                ds.push_back({{c.strength, c.confidence, c.sti}, target});
+            }
+            sourceDesc = "live AtomStore (" + std::to_string(ds.size()) + " concepts)";
+        } else {
+            varNames = {"SignalA", "SignalB"};
+            ds = {
+                {{0.0, 0.0}, 0.0}, {{0.0, 1.0}, 0.0},
+                {{1.0, 0.0}, 0.0}, {{1.0, 1.0}, 1.0}
+            };
+            sourceDesc = "2-input boolean benchmark (add >=4 concepts to evolve over live AtomStore)";
+        }
         SymbolicEvolver evolver;
-        auto res = evolver.evolve(ds, {"SignalA", "SignalB"});
+        auto res = evolver.evolve(ds, varNames);
         if (!quiet) {
-            std::cout << col::boldYellow("=== MOSES Symbolic Rule Evolution ===") << "\n";
+            std::cout << col::boldYellow("=== MOSES Symbolic Rule Evolution [" + sourceDesc + "] ===") << "\n";
             std::cout << "  Best S-Expr: " << col::green(res.sExpression) << "\n";
             std::cout << "  MSE:         " << res.bestMse << " (generations=" << res.generationsRun << ")\n";
         }
@@ -983,6 +1003,13 @@ bool executeCommand(const std::string& line,
         if (!quiet) {
             std::cout << col::green("Registered GHOST rule [") << r.topic << "] '"
                       << r.pattern << "' => '" << r.responseTemplate << "'\n";
+        }
+    } else if (cmd == "verify-gen") {
+        std::string rootPath;
+        iss >> rootPath;
+        auto rep = GenerativeVerifier::verifyAll(agent, rootPath);
+        if (!quiet) {
+            std::cout << rep.formatReport();
         }
     } else if (cmd == "train-cortex") {
         std::string rest;

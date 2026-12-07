@@ -121,6 +121,7 @@ foreach(_h
     TinyCortexNN
     ActionLogicCortex
     CognitiveSpecializations
+    GenerativeVerifier
 )
     file(CREATE_LINK
         "${COG0_ROOT_INCLUDE_DIR}/${_h}.h"
@@ -170,6 +171,7 @@ set(COG0_SOURCES
     ${COG0_SRC_DIR}/TinyCortexNN.cpp
     ${COG0_SRC_DIR}/ActionLogicCortex.cpp
     ${COG0_SRC_DIR}/CognitiveSpecializations.cpp
+    ${COG0_SRC_DIR}/GenerativeVerifier.cpp
 )
 
 add_library(cog0lib STATIC ${COG0_SOURCES})

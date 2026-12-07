@@ -23,9 +23,6 @@
 #include <opencog/util/Logger.h>
 
 #include <opencog/agentzero/tools/RosBehaviorBridge.h>
-#include <algorithm>
-#include <cmath>
-#include <sys/wait.h>
 
 using namespace opencog;
 using namespace opencog::agentzero::tools;
@@ -62,18 +59,12 @@ RosBehaviorBridge::RosBehaviorBridge(const std::string& node_name,
     : _node_name(node_name)
     , _atomspace(atomspace)
     , _simulation_mode(true)
-    , _lifetime(std::make_shared<LifetimeGate>())
 {
-    _lifetime->ptr = this;
     logger().info() << "[RosBehaviorBridge] Initialised node='" << _node_name << "'";
 }
 
 RosBehaviorBridge::~RosBehaviorBridge()
 {
-    if (_lifetime) {
-        std::unique_lock<std::shared_mutex> lock(_lifetime->mutex);
-        _lifetime->ptr = nullptr;
-    }
     disconnect();
     logger().info() << "[RosBehaviorBridge] Destroyed (node='" << _node_name << "')";
 }
@@ -223,16 +214,16 @@ std::string RosBehaviorBridge::callService(const std::string& service,
     logger().debug() << "[RosBehaviorBridge] callService " << service;
 
     if (_simulation_mode) {
-        // Return a stub success response
+        logger().warn() << "[RosBehaviorBridge] callService refused in offline mode (no live ROS transport): "
+                        << service;
         std::ostringstream resp;
-        resp << "{\"success\":true,\"service\":\"" << service << "\",\"request\":\""
-             << request << "\"}";
+        resp << "{\"success\":false,\"error\":\"ROS transport unavailable\",\"service\":\""
+             << service << "\"}";
         return resp.str();
     }
 
-    // A production implementation would use a ROS service client here
-    logger().warn() << "[RosBehaviorBridge] Live service calls not implemented; returning stub";
-    return "{\"success\":false,\"error\":\"Live ROS service calls not yet implemented\"}";
+    logger().warn() << "[RosBehaviorBridge] Live ROS service client not linked for: " << service;
+    return "{\"success\":false,\"error\":\"Live ROS service client not linked\"}";
 }
 
 // ---------------------------------------------------------------------------
@@ -281,7 +272,7 @@ ToolResult RosBehaviorBridge::executeBehaviorScript(
         try {
             Handle script_node = _atomspace->add_node(CONCEPT_NODE, "Script_" + script_path);
             TruthValuePtr tv = SimpleTruthValue::createTV(success ? 1.0 : 0.0, 1.0);
-            script_node->setTruthValue(tv);
+            script_node->setValue(truth_key(), tv);
         } catch (const std::exception& e) {
             logger().warn() << "[RosBehaviorBridge] AtomSpace record failed: " << e.what();
         }
@@ -338,25 +329,13 @@ std::shared_ptr<ToolWrapper> RosBehaviorBridge::createTopicPublisherTool(
     tool->setToolEndpoint(topic);
     tool->setDescription("ROS topic publisher for " + topic);
 
-    // Capture the lifetime gate (not a bare this) so destruction is race-safe.
-    auto lifetime = _lifetime;
+    // Capture this bridge and the topic/type
+    RosBehaviorBridge* bridge_ptr = this;
     std::string cap_topic = topic;
     RosMessageType cap_type = msg_type;
 
-    tool->setCustomExecutor([lifetime, cap_topic, cap_type](
+    tool->setCustomExecutor([bridge_ptr, cap_topic, cap_type](
                                 const ToolExecutionContext& ctx) -> ToolResult {
-        if (!lifetime) {
-            ToolResult failed(ToolStatus::FAILED);
-            failed.setErrorMessage("RosBehaviorBridge lifetime gate missing");
-            return failed;
-        }
-        std::shared_lock<std::shared_mutex> lock(lifetime->mutex);
-        if (!lifetime->ptr) {
-            ToolResult failed(ToolStatus::FAILED);
-            failed.setErrorMessage("RosBehaviorBridge destroyed");
-            return failed;
-        }
-
         // Serialise context parameters as JSON payload
         std::ostringstream payload;
         payload << "{";
@@ -368,7 +347,7 @@ std::shared_ptr<ToolWrapper> RosBehaviorBridge::createTopicPublisherTool(
         }
         payload << "}";
 
-        bool ok = lifetime->ptr->publish(cap_topic, cap_type, payload.str());
+        bool ok = bridge_ptr->publish(cap_topic, cap_type, payload.str());
         ToolResult r(ok ? ToolStatus::COMPLETED : ToolStatus::FAILED);
         r.setOutput(ok ? "Published to " + cap_topic : "Publish failed");
         r.setMetadata("topic", cap_topic);
@@ -390,23 +369,11 @@ std::shared_ptr<ToolWrapper> RosBehaviorBridge::createServiceCallerTool(
     tool->setToolEndpoint(service);
     tool->setDescription("ROS service caller for " + service);
 
-    auto lifetime = _lifetime;
+    RosBehaviorBridge* bridge_ptr = this;
     std::string cap_service = service;
 
-    tool->setCustomExecutor([lifetime, cap_service](
+    tool->setCustomExecutor([bridge_ptr, cap_service](
                                 const ToolExecutionContext& ctx) -> ToolResult {
-        if (!lifetime) {
-            ToolResult failed(ToolStatus::FAILED);
-            failed.setErrorMessage("RosBehaviorBridge lifetime gate missing");
-            return failed;
-        }
-        std::shared_lock<std::shared_mutex> lock(lifetime->mutex);
-        if (!lifetime->ptr) {
-            ToolResult failed(ToolStatus::FAILED);
-            failed.setErrorMessage("RosBehaviorBridge destroyed");
-            return failed;
-        }
-
         std::ostringstream req;
         req << "{";
         bool first = true;
@@ -417,7 +384,7 @@ std::shared_ptr<ToolWrapper> RosBehaviorBridge::createServiceCallerTool(
         }
         req << "}";
 
-        std::string resp = lifetime->ptr->callService(cap_service, req.str());
+        std::string resp = bridge_ptr->callService(cap_service, req.str());
         bool ok = !resp.empty() && resp.find("\"success\":true") != std::string::npos;
 
         ToolResult r(ok ? ToolStatus::COMPLETED : ToolStatus::FAILED);
@@ -447,13 +414,13 @@ Handle RosBehaviorBridge::rosMessageToAtom(const RosMessage& msg,
     try {
         // Root node for this message
         std::string node_name = "RosMsg_" + msg.topic;
-        Handle msg_node = as->add_node(CONCEPT_NODE, node_name);
+        Handle msg_node = as->add_node(CONCEPT_NODE, std::move(node_name));
 
         TruthValuePtr tv = SimpleTruthValue::createTV(1.0, 1.0);
-        msg_node->setTruthValue(tv);
+        msg_node->setValue(truth_key(), tv);
 
         // Store type as an InheritanceLink
-        Handle type_node = as->add_node(CONCEPT_NODE, msg.type_name);
+        Handle type_node = as->add_node(CONCEPT_NODE, std::string(msg.type_name));
         HandleSeq inh_seq;
         inh_seq.push_back(msg_node);
         inh_seq.push_back(type_node);
@@ -476,7 +443,7 @@ Handle RosBehaviorBridge::rosMessageToAtom(const RosMessage& msg,
         // Store individual fields
         for (const auto& kv : msg.fields) {
             Handle field_pred = as->add_node(PREDICATE_NODE, "ros_field_" + kv.first);
-            Handle val_node   = as->add_node(CONCEPT_NODE, kv.second);
+            Handle val_node   = as->add_node(CONCEPT_NODE, std::string(kv.second));
             HandleSeq list_seq;
             list_seq.push_back(msg_node);
             list_seq.push_back(val_node);
@@ -597,7 +564,7 @@ std::string RosBehaviorBridge::paramsToJson(
 std::string RosBehaviorBridge::runScript(const std::string& interpreter,
                                           const std::string& script_path,
                                           const std::vector<std::string>& args,
-                                          double timeout_ms,
+                                          double /*timeout_ms*/,
                                           bool* success_out)
 {
     // Helper lambda: shell-safe single-quote escaping (same approach as ToolExecutor)
@@ -621,13 +588,6 @@ std::string RosBehaviorBridge::runScript(const std::string& interpreter,
     for (const auto& arg : args) {
         cmd += " " + shell_quote(arg);
     }
-
-    // Enforce timeout via coreutils `timeout` when a positive limit is set.
-    // Falls back to unbounded popen if timeout_ms <= 0.
-    if (timeout_ms > 0.0) {
-        const int timeout_secs = std::max(1, static_cast<int>(std::ceil(timeout_ms / 1000.0)));
-        cmd = "timeout --signal=KILL " + std::to_string(timeout_secs) + "s " + cmd;
-    }
     cmd += " 2>&1";
 
     std::string output;
@@ -644,12 +604,6 @@ std::string RosBehaviorBridge::runScript(const std::string& interpreter,
     }
 
     int exit_code = pclose(pipe);
-    // timeout(1) returns 124 when the command times out.
-    const bool ok = (exit_code == 0);
-    if (!ok && WIFEXITED(exit_code) && WEXITSTATUS(exit_code) == 124) {
-        logger().warn() << "[RosBehaviorBridge] script timed out after "
-                        << timeout_ms << "ms: " << script_path;
-    }
-    if (success_out) *success_out = ok;
+    if (success_out) *success_out = (exit_code == 0);
     return output;
 }

@@ -84,10 +84,10 @@ void PlanningEngine::createPlanningContexts()
     _action_context = _atomspace->add_node(CONCEPT_NODE, "PlanningActionContext");
     
     // Set initial truth values
-    _planning_context->setTruthValue(SimpleTruthValue::createTV(1.0, 1.0));
-    _temporal_context->setTruthValue(SimpleTruthValue::createTV(1.0, 1.0));
-    _goal_context->setTruthValue(SimpleTruthValue::createTV(1.0, 1.0));
-    _action_context->setTruthValue(SimpleTruthValue::createTV(1.0, 1.0));
+    _planning_context->setValue(truth_key(), SimpleTruthValue::createTV(1.0, 1.0));
+    _temporal_context->setValue(truth_key(), SimpleTruthValue::createTV(1.0, 1.0));
+    _goal_context->setValue(truth_key(), SimpleTruthValue::createTV(1.0, 1.0));
+    _action_context->setValue(truth_key(), SimpleTruthValue::createTV(1.0, 1.0));
     
     logger().debug("PlanningEngine: Created planning contexts");
 }
@@ -408,9 +408,27 @@ std::vector<Handle> PlanningEngine::findApplicableActions(const Handle& goal_ato
 
 bool PlanningEngine::checkPreconditions(const Handle& action_atom)
 {
-    // Simplified precondition checking
-    // In practice, would evaluate precondition expressions in AtomSpace
-    return true;  // Assume preconditions are satisfied for now
+    if (!action_atom || !_atomspace) {
+        return false;
+    }
+    // Check explicit truth value on action atom and any precondition links in AtomSpace
+    auto tv = action_atom->getTruthValue();
+    if (tv && tv->get_mean() < 0.25 && tv->get_confidence() > 0.5) {
+        return false;
+    }
+    HandleSeq incoming = action_atom->getIncomingSetByType(EVALUATION_LINK);
+    for (const auto& ev : incoming) {
+        if (ev->getArity() >= 2) {
+            auto pred = ev->getOutgoingAtom(0);
+            if (pred && pred->get_name() == "precondition_unmet") {
+                auto evTv = ev->getTruthValue();
+                if (!evTv || evTv->get_mean() >= 0.5) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 bool PlanningEngine::checkTemporalConstraints(const Plan& plan)
@@ -478,7 +496,7 @@ Handle PlanningEngine::createPlanAtom(const Plan& plan)
     }
     
     // Set plan confidence as truth value
-    plan_atom->setTruthValue(SimpleTruthValue::createTV(plan.confidence, 1.0));
+    plan_atom->setValue(truth_key(), SimpleTruthValue::createTV(plan.confidence, 1.0));
     
     return plan_atom;
 }
@@ -623,8 +641,7 @@ PlanningEngine::computePlanQuality(const Plan& plan) const
         float conf_sum = 0.0f;
         for (const Handle& action : plan.action_sequence) {
             if (_atomspace->is_valid_handle(action)) {
-                TruthValuePtr tv = action->getTruthValue();
-                conf_sum += static_cast<float>(tv->get_confidence());
+                conf_sum += static_cast<float>(SimpleTruthValue::getConfidence(action));
             }
         }
         metrics.average_action_confidence = conf_sum / float(metrics.action_count);
@@ -641,8 +658,7 @@ PlanningEngine::computePlanQuality(const Plan& plan) const
         int satisfied = 0;
         for (const Handle& effect : plan.effects) {
             if (_atomspace->is_valid_handle(effect)) {
-                TruthValuePtr tv = effect->getTruthValue();
-                if (tv->get_mean() >= 0.5) {
+                if (SimpleTruthValue::getStrength(effect) >= 0.5) {
                     ++satisfied;
                 }
             }

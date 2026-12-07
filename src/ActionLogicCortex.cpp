@@ -1150,17 +1150,43 @@ std::vector<ActionTrace> AtomSpaceTraceHarvester::harvestTraces(
     }
     if (domainOps.empty()) domainOps = legal;
 
-    // Collect live concept names from the user's AtomStore so pretraining is grounded in THIS AtomSpace
+    // Collect live concept names & inheritance links from the user's AtomStore
     std::vector<std::string> conceptNames;
     auto top = store.snapshotTopConcepts(24);
     for (const auto& tc : top) conceptNames.push_back(tc.name);
-    if (conceptNames.empty()) {
-        conceptNames = {"Entity", "Agent", "Goal", "Knowledge", "Query", "World"};
+    if (conceptNames.size() < 4) {
+        const char* seedNames[] = {"Entity", "Agent", "Knowledge", "World", "Target", "Signal"};
+        for (const char* sn : seedNames) {
+            if (std::find(conceptNames.begin(), conceptNames.end(), sn) == conceptNames.end()) {
+                conceptNames.emplace_back(sn);
+            }
+        }
     }
+    const auto liveInh = store.snapshotBinaryLinks(AtomType::INHERITANCE);
 
-    const auto baseFeat = encodeAtomSpace(store, "", stateDim);
+    // Clone live AtomStore snapshot into a fresh isolated sandbox so every trace
+    // executes real AtomStore / ReasoningEngine operations without mutating `store`.
+    auto cloneSandbox = [&]() -> std::shared_ptr<AtomStore> {
+        auto sb = std::make_shared<AtomStore>();
+        for (const auto& tc : top) {
+            auto n = sb->addNode(AtomType::CONCEPT, tc.name);
+            sb->setDynamics(n, TruthValue{tc.strength, tc.confidence}, 1.0, tc.recordKind);
+            n->setSTI(tc.sti);
+            n->setLTI(tc.lti);
+        }
+        for (const auto& e : liveInh) {
+            if (e.src && e.dst) {
+                auto a = sb->addNode(AtomType::CONCEPT, e.src->name());
+                auto b = sb->addNode(AtomType::CONCEPT, e.dst->name());
+                auto lnk = sb->addLink(AtomType::INHERITANCE, {a, b});
+                sb->setTV(lnk, TruthValue{e.strength, e.confidence});
+            }
+        }
+        return sb;
+    };
+
     const size_t ruleCount = reasoning.rules().size();
-    FastRng rng(0xC0601234u ^ (static_cast<uint32_t>(sub) * 1664525u + static_cast<uint32_t>(store.size())));
+    (void)ruleCount;
 
     traces.reserve(domainOps.size() * tracesPerOpcode);
 
@@ -1169,226 +1195,281 @@ std::vector<ActionTrace> AtomSpaceTraceHarvester::harvestTraces(
         const std::string opTag = ActionLogicISA::opcodeName(op);
 
         for (size_t k = 0; k < tracesPerOpcode; ++k) {
-            std::vector<float> sBefore = baseFeat;
-            const std::string& focus = conceptNames[(opIdx * 3 + k) % conceptNames.size()];
+            auto sb = cloneSandbox();
+            ReasoningEngine sbReason(sb);
 
-            // Small domain perturbation reflecting live AtomSpace diversity
-            for (size_t d = 0; d < stateDim; ++d) {
-                sBefore[d] = std::tanh(sBefore[d] + rng.uniform(-0.08f, 0.08f));
-            }
+            const std::string& cA = conceptNames[(opIdx * 3 + k) % conceptNames.size()];
+            const std::string& cB = conceptNames[(opIdx * 3 + k + 1) % conceptNames.size()];
+            const std::string& cC = conceptNames[(opIdx * 3 + k + 2) % conceptNames.size()];
+            auto nA = sb->addNode(AtomType::CONCEPT, cA);
+            auto nB = sb->addNode(AtomType::CONCEPT, cB);
+            auto nC = sb->addNode(AtomType::CONCEPT, cC);
 
-            // Encode realistic precondition signature for each opcode family
-            // so the n-m-...-n specialist learns meaningful state -> action -> next_state dynamics
-            std::vector<float> sAfter = sBefore;
-            const float rSignal = std::min(1.0f, static_cast<float>(ruleCount) / 10.0f);
-
+            // 1. Construct real domain precondition state inside the sandbox AtomStore
+            std::string beforeCue = opTag + " " + cA;
             switch (op) {
-                // AtomSpace
                 case ActionOpcode::AS_QUERY:
-                    if (stateDim > 11) sBefore[11] = 0.35f + rng.uniform(0.0f, 0.15f);
-                    injectTextSignal(sBefore, "query lookup " + focus, 0.55f);
-                    if (stateDim > 8)  sAfter[8] = std::min(1.0f, sBefore[8] + 0.15f);
+                    sb->setDynamics(nA, TruthValue{0.45, 0.35}, 1.0);
+                    beforeCue = "query lookup " + cA;
                     break;
-                case ActionOpcode::AS_BIND:
-                    if (stateDim > 5)  sBefore[5] = 0.70f + rng.uniform(-0.1f, 0.1f);
-                    injectTextSignal(sBefore, "bind variable match " + focus, 0.55f);
-                    if (stateDim > 7)  sAfter[7] = std::min(1.0f, sBefore[7] + 0.10f);
+                case ActionOpcode::AS_BIND: {
+                    auto p = sb->addNode(AtomType::PREDICATE, "relates");
+                    auto l = sb->addLink(AtomType::LIST, {nA, nB});
+                    sb->addLink(AtomType::EVALUATION, {p, l});
+                    beforeCue = "bind variable match " + cA;
                     break;
+                }
                 case ActionOpcode::AS_INHERIT:
-                    if (stateDim > 2)  sBefore[2] = 0.80f + rng.uniform(-0.1f, 0.1f);
-                    injectTextSignal(sBefore, "inherits taxonomy is_a " + focus, 0.55f);
-                    if (stateDim > 2)  sAfter[2] = std::min(1.0f, sBefore[2] + 0.12f);
+                    sb->addLink(AtomType::INHERITANCE, {nA, nB});
+                    beforeCue = "inherits taxonomy " + cA + " " + cB;
                     break;
                 case ActionOpcode::AS_EVAL:
-                    if (stateDim > 1)  sBefore[1] = 0.75f + rng.uniform(-0.1f, 0.1f);
-                    injectTextSignal(sBefore, "predicate eval relation " + focus, 0.55f);
-                    if (stateDim > 5)  sAfter[5] = std::min(1.0f, sBefore[5] + 0.12f);
+                    sb->addNode(AtomType::PREDICATE, "observes");
+                    beforeCue = "predicate eval " + cA + " " + cB;
                     break;
                 case ActionOpcode::AS_SIMILARITY:
-                    if (stateDim > 3)  sBefore[3] = 0.75f + rng.uniform(-0.1f, 0.1f);
-                    injectTextSignal(sBefore, "similar analogy cosine " + focus, 0.55f);
-                    if (stateDim > 3)  sAfter[3] = std::min(1.0f, sBefore[3] + 0.10f);
+                    sb->addLink(AtomType::SIMILARITY, {nA, nB});
+                    beforeCue = "similar analogy " + cA + " " + cB;
                     break;
-                case ActionOpcode::AS_FORGET:
-                    if (stateDim > 7)  sBefore[7] = 0.92f;
-                    if (stateDim > 8)  sBefore[8] = 0.10f;
-                    injectTextSignal(sBefore, "prune low_sti decay " + focus, 0.55f);
-                    if (stateDim > 7)  sAfter[7] = std::max(0.0f, sBefore[7] - 0.18f);
+                case ActionOpcode::AS_FORGET: {
+                    auto stale = sb->addNode(AtomType::CONCEPT, "StaleNoise:" + std::to_string(k));
+                    stale->setSTI(0.01);
+                    beforeCue = "forget prune low_sti " + cA;
                     break;
-
-                // PLN
+                }
                 case ActionOpcode::PLN_DEDUCE:
-                    if (stateDim > 2)  sBefore[2] = 0.85f;
-                    if (stateDim > 12) sBefore[12] = 0.85f;
-                    injectTextSignal(sBefore, "deduce chain rule " + focus, 0.55f);
-                    if (stateDim > 11) sAfter[11] = std::min(1.0f, sBefore[11] + 0.10f);
+                    sb->addLink(AtomType::INHERITANCE, {nA, nB});
+                    sb->addLink(AtomType::INHERITANCE, {nB, nC});
+                    beforeCue = "deduce transitive " + cA + " " + cC;
                     break;
                 case ActionOpcode::PLN_ABDUCE:
-                    if (stateDim > 12) sBefore[12] = 0.25f + rng.uniform(0.0f, 0.1f);
-                    if (stateDim > 15) sBefore[15] = 0.75f;
-                    injectTextSignal(sBefore, "abduce hypothesis explain " + focus, 0.55f);
-                    if (stateDim > 12) sAfter[12] = sBefore[12] + 0.20f;
+                    sb->addNode(AtomType::CONCEPT, "Percept:" + cA)->setSTI(0.85);
+                    sb->setDynamics(nA, TruthValue{0.50, 0.25}, 1.0);
+                    beforeCue = "abduce hypothesis " + cA;
                     break;
                 case ActionOpcode::PLN_INDUCE:
-                    if (stateDim > 0)  sBefore[0] = 0.85f;
-                    if (stateDim > 3)  sBefore[3] = 0.70f;
-                    injectTextSignal(sBefore, "induce generalize pattern " + focus, 0.55f);
-                    if (stateDim > 4)  sAfter[4] = std::min(1.0f, sBefore[4] + 0.15f);
+                    sb->addLink(AtomType::SIMILARITY, {nA, nB});
+                    sb->addLink(AtomType::SIMILARITY, {nB, nC});
+                    beforeCue = "induce generalize " + cA + " " + cB;
                     break;
                 case ActionOpcode::PLN_PROVE:
-                    if (stateDim > 14) sBefore[14] = 0.80f;
-                    if (stateDim > 2)  sBefore[2] = 0.65f + 0.2f * rSignal;
-                    injectTextSignal(sBefore, "prove goal backward " + focus, 0.55f);
-                    if (stateDim > 12) sAfter[12] = std::min(1.0f, sBefore[12] + 0.18f);
+                    sb->addNode(AtomType::CONCEPT, "Goal:prove_" + cC)->setSTI(0.90);
+                    sb->addLink(AtomType::INHERITANCE, {nA, nB});
+                    sb->addLink(AtomType::INHERITANCE, {nB, nC});
+                    beforeCue = "prove goal backward " + cA + " " + cC;
                     break;
                 case ActionOpcode::PLN_REVISE:
-                    if (stateDim > 13) sBefore[13] = 0.85f;
-                    injectTextSignal(sBefore, "revise contradiction conflict " + focus, 0.55f);
-                    if (stateDim > 13) sAfter[13] = std::max(0.0f, sBefore[13] - 0.30f);
+                    sb->assertContradiction(nA, nB, 0.90);
+                    beforeCue = "revise contradiction conflict " + cA + " " + cB;
                     break;
-
-                // ECAN
                 case ActionOpcode::ECAN_STIMULATE:
-                    if (stateDim > 15) sBefore[15] = 0.85f;
-                    if (stateDim > 8)  sBefore[8]  = 0.25f;
-                    injectTextSignal(sBefore, "stimulate salient percept " + focus, 0.55f);
-                    if (stateDim > 9)  sAfter[9]   = std::min(1.0f, sBefore[9] + 0.25f);
+                    sb->addNode(AtomType::CONCEPT, "Percept:" + cA)->setSTI(0.92);
+                    nA->setSTI(0.15);
+                    beforeCue = "stimulate salient " + cA;
                     break;
                 case ActionOpcode::ECAN_SPREAD:
-                    if (stateDim > 9)  sBefore[9]  = 0.90f;
-                    if (stateDim > 10) sBefore[10] = 0.20f;
-                    injectTextSignal(sBefore, "spread hebbian neighbors " + focus, 0.55f);
-                    if (stateDim > 10) sAfter[10]  = std::min(1.0f, sBefore[10] + 0.25f);
+                    nA->setSTI(0.95);
+                    nB->setSTI(0.10);
+                    sb->addLink(AtomType::INHERITANCE, {nA, nB});
+                    beforeCue = "spread hebbian " + cA + " " + cB;
                     break;
                 case ActionOpcode::ECAN_FOCUS:
-                    if (stateDim > 14) sBefore[14] = 0.80f;
-                    if (stateDim > 10) sBefore[10] = 0.75f;
-                    injectTextSignal(sBefore, "focus attentional boundary " + focus, 0.55f);
-                    if (stateDim > 8)  sAfter[8]   = std::min(1.0f, sBefore[8] + 0.12f);
+                    sb->addNode(AtomType::CONCEPT, "Goal:" + cA)->setSTI(0.85);
+                    nA->setSTI(0.80);
+                    beforeCue = "focus attention " + cA;
                     break;
                 case ActionOpcode::ECAN_DECAY:
-                    if (stateDim > 8)  sBefore[8]  = 0.92f;
-                    if (stateDim > 10) sBefore[10] = 0.90f;
-                    injectTextSignal(sBefore, "decay rent cool_down " + focus, 0.55f);
-                    if (stateDim > 8)  sAfter[8]   = sBefore[8] * 0.75f;
+                    nA->setSTI(0.95);
+                    nB->setSTI(0.92);
+                    nC->setSTI(0.90);
+                    beforeCue = "decay rent cool_down " + cA;
                     break;
-
-                // MOSES
                 case ActionOpcode::MOSES_MUTATE:
-                    if (stateDim > 12) sBefore[12] = 0.25f;
-                    injectTextSignal(sBefore, "mutate explore program " + focus, 0.55f);
-                    if (stateDim > 4)  sAfter[4]   = std::min(1.0f, sBefore[4] + 0.10f);
+                    sb->setDynamics(nA, TruthValue{0.40, 0.25}, 1.0);
+                    beforeCue = "mutate explore rule " + cA;
                     break;
                 case ActionOpcode::MOSES_CROSSOVER:
-                    if (stateDim > 4)  sBefore[4]  = 0.75f;
-                    injectTextSignal(sBefore, "crossover combine deme " + focus, 0.55f);
-                    if (stateDim > 11) sAfter[11]  = std::min(1.0f, sBefore[11] + 0.15f);
+                    sb->addLink(AtomType::IMPLICATION, {nA, nB});
+                    sb->addLink(AtomType::IMPLICATION, {nB, nC});
+                    beforeCue = "crossover combine deme " + cA;
                     break;
                 case ActionOpcode::MOSES_SCORE:
-                    if (stateDim > 11) sBefore[11] = 0.50f;
-                    injectTextSignal(sBefore, "score fitness evaluate " + focus, 0.55f);
-                    if (stateDim > 12) sAfter[12]  = std::min(1.0f, sBefore[12] + 0.15f);
+                    sb->addLink(AtomType::IMPLICATION, {nA, nB});
+                    beforeCue = "score fitness evaluate " + cA;
                     break;
                 case ActionOpcode::MOSES_PROMOTE:
-                    if (stateDim > 11) sBefore[11] = 0.92f;
-                    if (stateDim > 12) sBefore[12] = 0.90f;
-                    injectTextSignal(sBefore, "promote best rule " + focus, 0.55f);
-                    if (stateDim > 14) sAfter[14]  = std::min(1.0f, sBefore[14] + 0.12f);
+                    sb->setDynamics(nA, TruthValue{0.94, 0.92}, 1.0);
+                    sb->addLink(AtomType::IMPLICATION, {nA, nB});
+                    beforeCue = "promote verified rule " + cA;
                     break;
-
-                // Memory
                 case ActionOpcode::MEM_RECALL:
-                    if (stateDim > 15) sBefore[15] = 0.80f;
-                    injectTextSignal(sBefore, "recall episode context " + focus, 0.55f);
-                    if (stateDim > 8)  sAfter[8]   = std::min(1.0f, sBefore[8] + 0.15f);
+                    sb->addNode(AtomType::CONCEPT, "Percept:cue_" + cA)->setSTI(0.82);
+                    beforeCue = "recall episode " + cA;
                     break;
                 case ActionOpcode::MEM_CONSOLIDATE:
-                    if (stateDim > 10) sBefore[10] = 0.85f;
-                    injectTextSignal(sBefore, "consolidate longterm store " + focus, 0.55f);
-                    if (stateDim > 12) sAfter[12]  = std::min(1.0f, sBefore[12] + 0.15f);
+                    nA->setSTI(0.88);
+                    beforeCue = "consolidate longterm " + cA;
                     break;
                 case ActionOpcode::MEM_COMPRESS:
-                    if (stateDim > 7)  sBefore[7]  = 0.90f;
-                    injectTextSignal(sBefore, "compress summarize memory " + focus, 0.55f);
-                    if (stateDim > 7)  sAfter[7]   = sBefore[7] * 0.85f;
+                    sb->addNode(AtomType::CONCEPT, "Episode:e1_" + cA);
+                    sb->addNode(AtomType::CONCEPT, "Episode:e2_" + cB);
+                    beforeCue = "compress episodes " + cA;
                     break;
-
-                // OpenPsi
                 case ActionOpcode::PSI_MODULATE_AROUSAL:
-                    if (stateDim > 13) sBefore[13] = 0.85f; // tension/contradiction -> modulate arousal
-                    if (stateDim > 9)  sBefore[9]  = 0.90f;
-                    injectTextSignal(sBefore, "psi arousal urgent alert " + focus, 0.55f);
-                    if (stateDim > 13) sAfter[13]  = sBefore[13] * 0.75f;
+                    sb->assertContradiction(nA, nB, 0.88);
+                    nA->setSTI(0.92);
+                    beforeCue = "psi arousal alert " + cA;
                     break;
                 case ActionOpcode::PSI_SET_RESOLUTION:
-                    if (stateDim > 12) sBefore[12] = 0.25f; // low certainty -> sharpen resolution
-                    injectTextSignal(sBefore, "psi certainty precision focus " + focus, 0.55f);
-                    if (stateDim > 12) sAfter[12]  = std::min(1.0f, sBefore[12] + 0.22f);
+                    sb->setDynamics(nA, TruthValue{0.50, 0.22}, 1.0);
+                    beforeCue = "psi certainty resolution " + cA;
                     break;
                 case ActionOpcode::PSI_SELECT_DEMAND:
-                    if (stateDim > 14) sBefore[14] = 0.30f;
-                    if (stateDim > 15) sBefore[15] = 0.80f;
-                    injectTextSignal(sBefore, "psi demand urge affiliation " + focus, 0.55f);
-                    if (stateDim > 14) sAfter[14]  = std::min(1.0f, sBefore[14] + 0.25f);
+                    sb->addNode(AtomType::CONCEPT, "Percept:social_" + cA)->setSTI(0.82);
+                    beforeCue = "psi demand urge " + cA;
                     break;
                 case ActionOpcode::PSI_COMMIT_GOAL:
-                    if (stateDim > 14) sBefore[14] = 0.88f;
-                    if (stateDim > 11) sBefore[11] = 0.82f;
-                    injectTextSignal(sBefore, "psi commit execute goal " + focus, 0.55f);
-                    if (stateDim > 8)  sAfter[8]   = std::min(1.0f, sBefore[8] + 0.15f);
+                    sb->addNode(AtomType::CONCEPT, "Goal:" + cA)->setSTI(0.92);
+                    sb->setDynamics(nA, TruthValue{0.88, 0.85}, 1.0);
+                    beforeCue = "psi commit goal " + cA;
                     break;
-
-                // GHOST
                 case ActionOpcode::GHOST_MATCH_RULE:
-                    if (stateDim > 15) sBefore[15] = 0.85f;
-                    injectTextSignal(sBefore, "ghost greeting rule hello status " + focus, 0.55f);
-                    if (stateDim > 14) sAfter[14]  = std::min(1.0f, sBefore[14] + 0.10f);
+                    sb->addNode(AtomType::CONCEPT, "Percept:hello_" + cA)->setSTI(0.85);
+                    beforeCue = "ghost greeting rule " + cA;
                     break;
                 case ActionOpcode::GHOST_REJOINDER:
-                    if (stateDim > 6)  sBefore[6]  = 0.85f; // active conversation state
-                    injectTextSignal(sBefore, "ghost followup yes no why " + focus, 0.55f);
-                    if (stateDim > 6)  sAfter[6]   = std::min(1.0f, sBefore[6] + 0.08f);
+                    sb->addNode(AtomType::STATE, "GhostRejoinder:" + cA);
+                    beforeCue = "ghost followup rejoinder " + cA;
                     break;
                 case ActionOpcode::GHOST_QUERY_KB:
-                    if (stateDim > 2)  sBefore[2]  = 0.82f;
-                    injectTextSignal(sBefore, "ghost what is prove inherits " + focus, 0.55f);
-                    if (stateDim > 12) sAfter[12]  = std::min(1.0f, sBefore[12] + 0.15f);
+                    sb->addLink(AtomType::INHERITANCE, {nA, nB});
+                    beforeCue = "ghost query kb inherits " + cA + " " + cB;
                     break;
                 case ActionOpcode::GHOST_UTTER:
-                    if (stateDim > 11) sBefore[11] = 0.88f;
-                    injectTextSignal(sBefore, "ghost respond answer speak " + focus, 0.55f);
-                    if (stateDim > 8)  sAfter[8]   = std::min(1.0f, sBefore[8] + 0.10f);
+                    sb->setDynamics(nA, TruthValue{0.90, 0.88}, 1.0);
+                    beforeCue = "ghost respond utter " + cA;
                     break;
-
-                // Eva
                 case ActionOpcode::EVA_GAZE_AT:
-                    if (stateDim > 15) sBefore[15] = 0.88f;
-                    injectTextSignal(sBefore, "eva gaze look attend target " + focus, 0.55f);
-                    if (stateDim > 9)  sAfter[9]   = std::min(1.0f, sBefore[9] + 0.12f);
+                    sb->addNode(AtomType::CONCEPT, "Percept:target_" + cA)->setSTI(0.92);
+                    beforeCue = "eva gaze attend " + cA;
                     break;
                 case ActionOpcode::EVA_EXPRESS:
-                    if (stateDim > 13) sBefore[13] = 0.72f;
-                    injectTextSignal(sBefore, "eva express smile curious emotion " + focus, 0.55f);
-                    if (stateDim > 11) sAfter[11]  = std::min(1.0f, sBefore[11] + 0.12f);
+                    sb->assertContradiction(nA, nB, 0.70);
+                    beforeCue = "eva express affect " + cA;
                     break;
                 case ActionOpcode::EVA_GESTURE:
-                    if (stateDim > 14) sBefore[14] = 0.85f;
-                    injectTextSignal(sBefore, "eva gesture nod point wave " + focus, 0.55f);
-                    if (stateDim > 8)  sAfter[8]   = std::min(1.0f, sBefore[8] + 0.10f);
+                    sb->addNode(AtomType::CONCEPT, "Goal:greet_" + cA)->setSTI(0.88);
+                    beforeCue = "eva gesture wave nod " + cA;
                     break;
                 case ActionOpcode::EVA_SPEAK_SYNC:
-                    if (stateDim > 11) sBefore[11] = 0.88f;
-                    if (stateDim > 6)  sBefore[6]  = 0.80f;
-                    injectTextSignal(sBefore, "eva speak prosody lipsync " + focus, 0.55f);
-                    if (stateDim > 6)  sAfter[6]   = std::min(1.0f, sBefore[6] + 0.08f);
+                    sb->addNode(AtomType::STATE, "SpeechTurn:" + cA);
+                    sb->setDynamics(nA, TruthValue{0.90, 0.86}, 1.0);
+                    beforeCue = "eva speak prosody sync " + cA;
                     break;
-
                 default:
-                    // ROUTE_LATENT / control
-                    if (stateDim > 10) sBefore[10] = 0.60f;
-                    injectTextSignal(sBefore, "route handoff " + opTag + " " + focus, 0.55f);
+                    beforeCue = "route handoff " + opTag + " " + cA;
                     break;
             }
+
+            // Encode genuine pre-action AtomStore state
+            std::vector<float> sBefore = encodeAtomSpace(*sb, beforeCue, stateDim);
+
+            // 2. Execute the ACTUAL symbolic operation inside the sandbox AtomStore
+            switch (op) {
+                case ActionOpcode::AS_QUERY:
+                    if (auto found = sb->getNode(AtomType::CONCEPT, cA)) sb->boostSTI(found, 0.75);
+                    break;
+                case ActionOpcode::AS_BIND: {
+                    auto varX = sb->addNode(AtomType::VARIABLE, "?X");
+                    auto pat = sb->addLink(AtomType::INHERITANCE, {varX, nB});
+                    auto bindings = sbReason.matchPattern(pat);
+                    sb->boostSTI(nA, 0.65 + 0.05 * static_cast<double>(bindings.size()));
+                    break;
+                }
+                case ActionOpcode::AS_INHERIT:
+                    sb->addLink(AtomType::INHERITANCE, {nB, nC});
+                    break;
+                case ActionOpcode::AS_EVAL: {
+                    auto p = sb->addNode(AtomType::PREDICATE, "observes");
+                    auto l = sb->addLink(AtomType::LIST, {nA, nB});
+                    sb->addLink(AtomType::EVALUATION, {p, l});
+                    break;
+                }
+                case ActionOpcode::AS_SIMILARITY:
+                    sb->addLink(AtomType::SIMILARITY, {nB, nC});
+                    break;
+                case ActionOpcode::AS_FORGET:
+                    if (auto stale = sb->getNode(AtomType::CONCEPT, "StaleNoise:" + std::to_string(k))) {
+                        sb->remove(stale);
+                    }
+                    break;
+                case ActionOpcode::PLN_DEDUCE:
+                case ActionOpcode::PLN_PROVE: {
+                    auto pr = sbReason.proveInherits(cA, cC);
+                    if (pr.proved) {
+                        auto lnk = sb->addLink(AtomType::INHERITANCE, {nA, nC});
+                        sb->setTV(lnk, TruthValue{pr.strength, pr.confidence});
+                    }
+                    break;
+                }
+                case ActionOpcode::PLN_ABDUCE: {
+                    auto hyp = sb->addLink(AtomType::IMPLICATION, {nA, nB});
+                    sb->setDynamics(hyp, TruthValue{0.72, 0.55}, 0.8, RecordKind::HYPOTHESIS);
+                    break;
+                }
+                case ActionOpcode::PLN_INDUCE: {
+                    auto gen = sb->addLink(AtomType::IMPLICATION, {nA, nC});
+                    sb->setDynamics(gen, TruthValue{0.80, 0.65}, 0.9, RecordKind::HYPOTHESIS);
+                    break;
+                }
+                case ActionOpcode::PLN_REVISE:
+                    sb->stepPhysics(0.25);
+                    break;
+                case ActionOpcode::ECAN_STIMULATE:
+                    sb->boostSTI(nA, 0.90);
+                    break;
+                case ActionOpcode::ECAN_SPREAD:
+                    sb->boostSTI(nB, std::min(1.0, nB->sti() + 0.45 * nA->sti()));
+                    nA->setSTI(nA->sti() * 0.78);
+                    break;
+                case ActionOpcode::ECAN_FOCUS:
+                    sb->boostSTI(nA, 0.96);
+                    sb->stepPhysics(0.10);
+                    break;
+                case ActionOpcode::ECAN_DECAY:
+                    nA->setSTI(nA->sti() * 0.65);
+                    nB->setSTI(nB->sti() * 0.65);
+                    nC->setSTI(nC->sti() * 0.65);
+                    break;
+                case ActionOpcode::MOSES_MUTATE:
+                case ActionOpcode::MOSES_CROSSOVER:
+                case ActionOpcode::MOSES_SCORE:
+                case ActionOpcode::MOSES_PROMOTE: {
+                    auto ruleLnk = sb->addLink(AtomType::IMPLICATION, {nA, nC});
+                    sb->setDynamics(ruleLnk, TruthValue{0.88, 0.80}, 1.0, RecordKind::HYPOTHESIS);
+                    sb->stepPhysics(0.10);
+                    break;
+                }
+                case ActionOpcode::MEM_RECALL:
+                case ActionOpcode::MEM_CONSOLIDATE:
+                    nA->setLTI(std::min(1.0, nA->lti() + 0.25));
+                    sb->boostSTI(nA, 0.85);
+                    break;
+                case ActionOpcode::MEM_COMPRESS:
+                    if (auto e2 = sb->getNode(AtomType::CONCEPT, "Episode:e2_" + cB)) {
+                        sb->remove(e2);
+                    }
+                    sb->addNode(AtomType::STATE, "Summary:" + cA);
+                    break;
+                default:
+                    // OpenPsi / GHOST / Eva / ROUTE_LATENT real state transitions
+                    sb->addNode(AtomType::STATE, opTag + ":" + cA);
+                    sb->stepPhysics(0.15);
+                    break;
+            }
+
+            // 3. Encode genuine post-action AtomStore state (zero fabricated deltas)
+            std::vector<float> sAfter = encodeAtomSpace(*sb, beforeCue, stateDim);
 
             ActionTrace tr;
             tr.stateBefore = std::move(sBefore);

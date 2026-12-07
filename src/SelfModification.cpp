@@ -300,14 +300,41 @@ SelfModification::findImprovementOpportunities(const CodeAnalysis& analysis)
 
 double SelfModification::calculateComplexityScore(const std::string& component_name)
 {
-    // Simplified complexity calculation
-    // In a real implementation, this would analyze actual code metrics
-    
-    // Base complexity on component name length (placeholder)
-    double base_complexity = std::min(component_name.length() / 50.0, 1.0);
-    
-    // Add some randomness for demonstration (would be actual metrics in production)
-    return std::min(base_complexity + 0.2, 1.0);
+    if (component_name.empty()) return 0.0;
+
+    // 1. AtomSpace structural degree of the component node
+    double graphComplexity = 0.0;
+    if (_atomspace) {
+        Handle compNode = _atomspace->get_node(CONCEPT_NODE, component_name);
+        if (compNode) {
+            size_t degree = compNode->getIncomingSetSize();
+            graphComplexity = std::min(1.0, std::log1p(static_cast<double>(degree)) / 4.0);
+        }
+    }
+
+    // 2. Historical modification failure / churn rate for this component
+    size_t totalMods = 0, failedMods = 0;
+    for (const auto& rec : _modification_history) {
+        if (rec.proposal.target_component == component_name) {
+            ++totalMods;
+            if (rec.status == ModificationStatus::FAILED ||
+                rec.status == ModificationStatus::ROLLED_BACK) {
+                ++failedMods;
+            }
+        }
+    }
+    double churnPenalty = (totalMods > 0)
+        ? (static_cast<double>(failedMods) / static_cast<double>(totalMods))
+        : 0.0;
+
+    // 3. Cached bottleneck density if analyzed previously
+    double bottleneckRatio = 0.0;
+    auto it = _component_analyses.find(component_name);
+    if (it != _component_analyses.end()) {
+        bottleneckRatio = std::min(1.0, static_cast<double>(it->second.bottlenecks.size()) / 5.0);
+    }
+
+    return std::min(1.0, 0.45 * graphComplexity + 0.30 * churnPenalty + 0.25 * bottleneckRatio);
 }
 
 // ============================================================================
@@ -565,11 +592,11 @@ Handle SelfModification::createAnalysisAtom(const CodeAnalysis& analysis)
     
     // Link to analysis context
     HandleSeq members = {analysis_node, _analysis_context};
-    _atomspace->add_link(MEMBER_LINK, members);
+    _atomspace->add_link(MEMBER_LINK, std::move(members));
     
     // Store complexity as truth value
     TruthValuePtr tv = SimpleTruthValue::createTV(analysis.complexity_score, 0.9);
-    analysis_node->setTruthValue(tv);
+    analysis_node->setValue(truth_key(), tv);
     
     return analysis_node;
 }
@@ -583,11 +610,11 @@ Handle SelfModification::createProposalAtom(const ModificationProposal& proposal
     
     // Link to modification context
     HandleSeq members = {proposal_node, _modification_context};
-    _atomspace->add_link(MEMBER_LINK, members);
+    _atomspace->add_link(MEMBER_LINK, std::move(members));
     
     // Store expected improvement as truth value
     TruthValuePtr tv = SimpleTruthValue::createTV(proposal.expected_improvement, 0.8);
-    proposal_node->setTruthValue(tv);
+    proposal_node->setValue(truth_key(), tv);
     
     return proposal_node;
 }
@@ -601,11 +628,11 @@ Handle SelfModification::createResultAtom(const ModificationResult& result)
     
     // Link to history context
     HandleSeq members = {result_node, _history_context};
-    _atomspace->add_link(MEMBER_LINK, members);
+    _atomspace->add_link(MEMBER_LINK, std::move(members));
     
     // Store actual improvement as truth value
     TruthValuePtr tv = SimpleTruthValue::createTV(result.actual_improvement, 0.9);
-    result_node->setTruthValue(tv);
+    result_node->setValue(truth_key(), tv);
     
     return result_node;
 }
@@ -621,7 +648,7 @@ void SelfModification::recordModificationDecision(const ModificationProposal& pr
     if (proposal.proposal_atom != Handle::UNDEFINED && 
         result.result_atom != Handle::UNDEFINED) {
         HandleSeq pair = {proposal.proposal_atom, result.result_atom};
-        _atomspace->add_link(EVALUATION_LINK, pair);
+        _atomspace->add_link(EVALUATION_LINK, std::move(pair));
     }
 }
 

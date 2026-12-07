@@ -32,10 +32,13 @@ add_executable(cog0_tests
     ${COG0_TEST_SRC}/test_matula_psystem.cpp
     ${COG0_TEST_SRC}/test_tiny_cortex_nn.cpp
     ${COG0_TEST_SRC}/test_action_logic_specializations.cpp
+    ${COG0_TEST_SRC}/test_capi_native.cpp
+    ${COG0_TEST_SRC}/test_generative_verifier.cpp
 )
 
 target_link_libraries(cog0_tests PRIVATE cog0lib)
 target_include_directories(cog0_tests PRIVATE "${COG0_TEST_SRC}")
+target_compile_definitions(cog0_tests PRIVATE COG0_REPO_ROOT_STR="${COG0_REPO_ROOT}")
 
 add_test(NAME cog0_tests COMMAND cog0_tests)
 set_tests_properties(cog0_tests PROPERTIES LABELS "unit")

@@ -582,7 +582,18 @@ void MonitoringServer::_handleWebSocketClient(int fd, std::shared_ptr<TlsSocket>
                     auto pongFrame = WebSocketHandler::pongFrame(payload);
                     _ioSend(fd, tlsPtr, pongFrame.data(), pongFrame.size());
                 }
-                // TEXT frames from client could be commands — ignore for now
+                if (op == WebSocketHandler::TEXT) {
+                    std::string reqCmd = payload;
+                    while (!reqCmd.empty() && (reqCmd.back() == '\r' || reqCmd.back() == '\n' || reqCmd.back() == ' ')) reqCmd.pop_back();
+                    std::string replyPayload;
+                    if (reqCmd == "ping") replyPayload = "{\"type\":\"pong\"}";
+                    else if (reqCmd == "health") replyPayload = _routeHealth();
+                    else if (reqCmd == "metrics" || reqCmd == "status") replyPayload = _routeMetrics();
+                    if (!replyPayload.empty()) {
+                        auto rf = WebSocketHandler::encodeFrame(replyPayload, WebSocketHandler::TEXT);
+                        _ioSend(fd, tlsPtr, rf.data(), rf.size());
+                    }
+                }
             }
         }
     }
