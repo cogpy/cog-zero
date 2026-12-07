@@ -24,6 +24,7 @@
 #include "KnowledgeIntegrator.h"
 #include "NeuroSymbolicHemisphere.h"
 #include "OrchestratorSubsystems.h"
+#include "TinyCortexNN.h"
 
 namespace cog0 {
 
@@ -66,6 +67,17 @@ public:
     CognitiveBridge&   bridge()            { return *_bridge; }
     TemporalAttentionEngine& temporalAttention() { return *_temporalAttention; }
     LlmCortexClient&   cortex()            { return *_cortex; }
+    TinyCortexNN&      tinyCortex();
+
+    /// In-process zero-Python grounded chat turn: builds live [world] summary from AtomStore
+    /// + hemisphere, generates scoped reply via TinyCortexNN, admits FACT/INHERITS/CONTRADICTS/BEAT
+    /// directives safely under epistemic boundaries, and advances physics.
+    TinyGenerateResult chatLocal(const std::string& userText,
+                                 const std::vector<std::string>& scope = {},
+                                 TinyGenerateConfig genCfg = {});
+
+    /// Compact live [world] state summary injected into TinyCortexNN prompts.
+    [[nodiscard]] std::string buildWorldSummary(size_t maxConcepts = 6) const;
 
     // Dual-hemisphere neuro-symbolic complementarity step:
     // grounds [world] -> updates (story) logos -> injects top-down resonance -> steps physis
@@ -142,6 +154,7 @@ private:
     std::shared_ptr<CognitiveBridge>   _bridge;
     std::shared_ptr<TemporalAttentionEngine> _temporalAttention;
     std::shared_ptr<LlmCortexClient>   _cortex;
+    std::shared_ptr<TinyCortexNN>      _tinyCortex;
 
     void buildDefaultRules();
 };

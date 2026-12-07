@@ -30,6 +30,7 @@ add_executable(cog0_tests
     ${COG0_TEST_SRC}/test_neuro_symbolic.cpp
     ${COG0_TEST_SRC}/test_orchestrator_subsystems.cpp
     ${COG0_TEST_SRC}/test_matula_psystem.cpp
+    ${COG0_TEST_SRC}/test_tiny_cortex_nn.cpp
 )
 
 target_link_libraries(cog0_tests PRIVATE cog0lib)

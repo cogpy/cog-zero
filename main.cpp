@@ -123,6 +123,10 @@ CliArgs parseArgs(int argc, char** argv) {
                 "  mode                   Show neuromodulation bus & active cognitive mode\n"
                 "  ecan [steps]           Run ECAN attention rent & Hebbian importance spreading\n"
                 "  evolve                 Run MOSES-style symbolic rule evolution demo\n"
+                "  chat <message>         Run in-process C++ TinyCortexNN grounded turn\n"
+                "  train-cortex <q> => <a> Online-train TinyCortexNN in-process\n"
+                "  save-cortex <file>     Save TinyCortexNN binary checkpoint\n"
+                "  load-cortex <file>     Load TinyCortexNN binary checkpoint\n"
                 "  analogy <a> <b> <c>    Holographic HRR analogy: a is to b as c is to ?\n"
                 "  tokenize [iters]       WL-tokenize AtomStore & discover relational motifs\n"
                 "  attend [spectral|dot]  Run position-wise spectral/dot self-attention pass\n"
@@ -188,10 +192,11 @@ namespace col {
 
 #ifdef COG0_HAVE_READLINE
 static const char* const s_rlWords[] = {
-    "achieve", "analogy", "atoms", "attend", "contradict", "ecan", "episode", "episodes",
+    "achieve", "analogy", "atoms", "attend", "chat", "contradict", "ecan", "episode", "episodes",
     "evolve", "exit", "export", "goal", "goals", "help", "import", "infer", "knowledge",
-    "link", "load", "mode", "monitor", "percept", "physis", "predict", "prove", "query", "quit",
-    "rule", "run", "save", "status", "story", "task", "tokenize", nullptr
+    "link", "load", "load-cortex", "mode", "monitor", "percept", "physis", "predict", "prove",
+    "query", "quit", "rule", "run", "save", "save-cortex", "status", "story", "task", "tokenize",
+    "train-cortex", nullptr
 };
 
 static char* rl_generator(const char* text, int state) {
@@ -317,6 +322,10 @@ void printHelp() {
         "  mode                           Show neuromodulation hormones & cognitive mode\n"
         "  ecan [steps]                   Run ECAN attention rent & Hebbian spreading\n"
         "  evolve                         Run MOSES-style symbolic AST rule synthesis\n"
+        "  chat <message>                 Run in-process C++ TinyCortexNN grounded turn\n"
+        "  train-cortex <q> => <a>        Online-train TinyCortexNN in-process\n"
+        "  save-cortex <file>             Save TinyCortexNN binary checkpoint\n"
+        "  load-cortex <file>             Load TinyCortexNN binary checkpoint\n"
         "  analogy <a> <b> <c>            Holographic HRR analogy (a:b :: c:?)\n"
         "  tokenize [wl_iters]            WL structural tokenization & motifs\n"
         "  attend [spectral|dot]          Run spectral/dot self-attention over graph\n"
@@ -780,6 +789,66 @@ bool executeCommand(const std::string& line,
                               << "] (weight=" << w0[bestIdx] << ")\n";
                 }
             }
+        }
+    } else if (cmd == "chat") {
+        std::string msg;
+        std::getline(iss, msg);
+        if (!msg.empty() && msg[0] == ' ') msg = msg.substr(1);
+        if (msg.empty()) { std::cerr << col::red("Usage: chat <message>") << "\n"; return true; }
+        auto res = agent.chatLocal(msg);
+        if (!quiet) {
+            std::cout << col::boldCyan("[TinyCortexNN] ") << res.text << "\n";
+            std::cout << col::yellow("  (" + std::to_string(res.generatedTokens.size())
+                      + " tok, " + std::to_string(res.elapsedMs) + " ms, "
+                      + std::to_string(static_cast<int>(res.tokensPerSec)) + " tok/s)") << "\n";
+        }
+    } else if (cmd == "train-cortex") {
+        std::string rest;
+        std::getline(iss, rest);
+        if (!rest.empty() && rest[0] == ' ') rest = rest.substr(1);
+        auto sep = rest.find("=>");
+        if (sep == std::string::npos) {
+            std::cerr << col::red("Usage: train-cortex <prompt> => <reply>") << "\n";
+            return true;
+        }
+        auto trim = [](std::string s) {
+            size_t b = s.find_first_not_of(" \t\r\n");
+            if (b == std::string::npos) return std::string();
+            size_t e = s.find_last_not_of(" \t\r\n");
+            return s.substr(b, e - b + 1);
+        };
+        std::string prompt = trim(rest.substr(0, sep));
+        std::string reply  = trim(rest.substr(sep + 2));
+        if (prompt.empty() || reply.empty()) {
+            std::cerr << col::red("Usage: train-cortex <prompt> => <reply>") << "\n";
+            return true;
+        }
+        std::string ws = agent.buildWorldSummary(6);
+        double loss = agent.tinyCortex().trainPairWithReplay(ws, {}, prompt, reply, 40, 8e-3f);
+        if (!quiet) {
+            std::cout << col::green("Trained TinyCortexNN (40 replay epochs, mean CE loss=")
+                      << loss << ")\n";
+        }
+    } else if (cmd == "save-cortex") {
+        std::string path;
+        iss >> path;
+        if (path.empty()) { std::cerr << col::red("Usage: save-cortex <file>") << "\n"; return true; }
+        if (agent.tinyCortex().saveCheckpoint(path)) {
+            if (!quiet) std::cout << col::green("TinyCortexNN checkpoint saved: ") << path << "\n";
+        } else {
+            std::cerr << col::red("save-cortex: failed to write '" + path + "'") << "\n";
+        }
+    } else if (cmd == "load-cortex") {
+        std::string path;
+        iss >> path;
+        if (path.empty()) { std::cerr << col::red("Usage: load-cortex <file>") << "\n"; return true; }
+        if (agent.tinyCortex().loadCheckpoint(path)) {
+            if (!quiet) {
+                std::cout << col::green("TinyCortexNN checkpoint loaded: ") << path
+                          << " (" << agent.tinyCortex().paramCount() << " params)\n";
+            }
+        } else {
+            std::cerr << col::red("load-cortex: failed to read '" + path + "'") << "\n";
         }
     } else if (cmd == "export") {
         std::string path;

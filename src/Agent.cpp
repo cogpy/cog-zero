@@ -171,6 +171,85 @@ void Agent::pushStoryBeat(const std::string& focusConcept) {
     h.enqueueBeat(focusConcept);
 }
 
+TinyCortexNN& Agent::tinyCortex() {
+    if (!_tinyCortex) {
+        _tinyCortex = std::make_shared<TinyCortexNN>();
+    }
+    return *_tinyCortex;
+}
+
+std::string Agent::buildWorldSummary(size_t maxConcepts) const {
+    std::ostringstream oss;
+    if (_hemisphere) {
+        auto nm = _hemisphere->neuromodulation();
+        oss << "mode=" << cognitiveModeName(nm.mode);
+    } else {
+        oss << "mode=EXPLOITATION";
+    }
+    auto top = _store->snapshotTopConcepts(maxConcepts);
+    if (!top.empty()) {
+        oss << " top=";
+        for (size_t i = 0; i < top.size(); ++i) {
+            if (i > 0) oss << ",";
+            oss << top[i].name;
+        }
+    }
+    return oss.str();
+}
+
+TinyGenerateResult Agent::chatLocal(const std::string& userText,
+                                    const std::vector<std::string>& scope,
+                                    TinyGenerateConfig genCfg) {
+    std::string summary = buildWorldSummary(6);
+    auto res = tinyCortex().reply(summary, scope, userText, genCfg);
+
+    // Parse & admit structured FACT / INHERITS / CONTRADICTS / BEAT directives safely
+    std::istringstream iss(res.text);
+    std::string line;
+    bool sawBeat = false;
+    while (std::getline(iss, line)) {
+        std::istringstream ls(line);
+        std::string kw;
+        ls >> kw;
+        if (kw == "FACT") {
+            std::string name;
+            if (ls >> name) {
+                auto node = _store->addNode(AtomType::CONCEPT, name);
+                if (node && node->recordKind() != RecordKind::AXIOM) {
+                    _store->setDynamics(node, TruthValue{0.75, 0.50}, 0.8, RecordKind::HYPOTHESIS);
+                }
+            }
+        } else if (kw == "INHERITS") {
+            std::string child, parent;
+            if (ls >> child >> parent) {
+                auto nc = _store->addNode(AtomType::CONCEPT, child);
+                auto np = _store->addNode(AtomType::CONCEPT, parent);
+                auto lnk = _store->addLink(AtomType::INHERITANCE, {nc, np});
+                if (lnk && lnk->recordKind() != RecordKind::AXIOM) {
+                    _store->setDynamics(lnk, TruthValue{0.85, 0.65}, 1.0, RecordKind::HYPOTHESIS);
+                }
+            }
+        } else if (kw == "CONTRADICTS") {
+            std::string a, b;
+            if (ls >> a >> b) {
+                auto na = _store->addNode(AtomType::CONCEPT, a);
+                auto nb = _store->addNode(AtomType::CONCEPT, b);
+                _store->assertContradiction(na, nb, 0.85);
+            }
+        } else if (kw == "BEAT") {
+            std::string beat;
+            if (ls >> beat) {
+                stepHemisphere(beat);
+                sawBeat = true;
+            }
+        }
+    }
+    if (!sawBeat) {
+        _store->stepPhysics(0.15);
+    }
+    return res;
+}
+
 // -----------------------------------------------------------------------
 // Default inference rules
 
