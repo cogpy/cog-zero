@@ -113,6 +113,11 @@ foreach(_h
     GrpcAgentClient
     AgentServiceJson
     TlsSocket
+    # Phase 15-18: Neuro-symbolic dual-hemisphere, orchestrator subsystems & C++11 Matula P-System
+    CognitiveOperators
+    NeuroSymbolicHemisphere
+    OrchestratorSubsystems
+    MatulaPSystem
 )
     file(CREATE_LINK
         "${COG0_ROOT_INCLUDE_DIR}/${_h}.h"
@@ -154,6 +159,11 @@ set(COG0_SOURCES
     ${COG0_SRC_DIR}/GrpcAgentServer.cpp
     ${COG0_SRC_DIR}/GrpcAgentClient.cpp
     ${COG0_SRC_DIR}/TlsSocket.cpp
+    # Phase 15-18: Neuro-symbolic dual-hemisphere, orchestrator subsystems & C++11 Matula P-System
+    ${COG0_SRC_DIR}/CognitiveOperators.cpp
+    ${COG0_SRC_DIR}/NeuroSymbolicHemisphere.cpp
+    ${COG0_SRC_DIR}/OrchestratorSubsystems.cpp
+    ${COG0_SRC_DIR}/MatulaPSystem.cpp
 )
 
 add_library(cog0lib STATIC ${COG0_SOURCES})
@@ -231,6 +241,15 @@ set_target_properties(cog0lib PROPERTIES
 
 # -----------------------------------------------------------------------
 # cog0 executable
+
+# Shared C API library for Python/FFI bindings (ctypes / Cython / external callers)
+add_library(cog0_capi_shared SHARED "${COG0_SRC_DIR}/cog0_capi.cpp")
+target_link_libraries(cog0_capi_shared PRIVATE cog0lib Threads::Threads)
+set_target_properties(cog0_capi_shared PROPERTIES
+    OUTPUT_NAME "cog0_capi"
+    VERSION ${PROJECT_VERSION}
+    SOVERSION 0
+)
 
 add_executable(cog0 "${COG0_REPO_ROOT}/main.cpp")
 target_link_libraries(cog0 PRIVATE cog0lib)

@@ -60,11 +60,18 @@ void CognitiveLoop::runSingleCycle() {
     if (_enablePlanning)    phasePlanning();
     if (_enableAction)      stats.tasksExecuted  = phaseAction();
 
-    stats.duration = std::chrono::duration_cast<std::chrono::milliseconds>(
+    auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - t0);
+    stats.duration = std::chrono::duration_cast<std::chrono::milliseconds>(elapsedUs);
+
+    _totalRulesFired.fetch_add(stats.rulesFired);
+    _totalCycleDurationUs.fetch_add(static_cast<uint64_t>(elapsedUs.count()));
 
     if (_enableReflection) phaseReflection(stats);
-    _lastStats = stats;
+    {
+        std::lock_guard<std::mutex> lk(_statsMutex);
+        _lastStats = stats;
+    }
 }
 
 // -----------------------------------------------------------------------
@@ -173,11 +180,13 @@ void CognitiveLoop::phaseReflection(const CycleStats& stats) {
 
     if (_reflectionHook) _reflectionHook(stats);
 
-    logger().debug("[CognitiveLoop] Cycle #" + std::to_string(stats.cycleNumber)
-                   + " percepts=" + std::to_string(stats.perceptsAdded)
-                   + " rules=" + std::to_string(stats.rulesFired)
-                   + " tasks=" + std::to_string(stats.tasksExecuted)
-                   + " " + std::to_string(stats.duration.count()) + "ms");
+    if (logger().level() <= LogLevel::DEBUG) {
+        logger().debug("[CognitiveLoop] Cycle #" + std::to_string(stats.cycleNumber)
+                       + " percepts=" + std::to_string(stats.perceptsAdded)
+                       + " rules=" + std::to_string(stats.rulesFired)
+                       + " tasks=" + std::to_string(stats.tasksExecuted)
+                       + " " + std::to_string(stats.duration.count()) + "ms");
+    }
 }
 
 } // namespace cog0

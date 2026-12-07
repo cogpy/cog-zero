@@ -153,8 +153,8 @@ void MonitoringServer::stop()
         _wsTlsSessions.clear();
     }
 
-    if (_wsBroadcastThread.joinable()) _wsBroadcastThread.join();
     if (_thread.joinable()) _thread.join();
+    if (_wsBroadcastThread.joinable()) _wsBroadcastThread.join();
 
     logger().info("MonitoringServer stopped");
 }

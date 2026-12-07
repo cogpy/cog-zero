@@ -26,6 +26,10 @@ add_executable(cog0_tests
     #  and are only built with the full OpenCog tree)
     ${COG0_TEST_SRC}/test_action_executor_cog0.cpp
     ${COG0_TEST_SRC}/test_action_scheduler_cog0.cpp
+    ${COG0_TEST_SRC}/test_cognitive_operators.cpp
+    ${COG0_TEST_SRC}/test_neuro_symbolic.cpp
+    ${COG0_TEST_SRC}/test_orchestrator_subsystems.cpp
+    ${COG0_TEST_SRC}/test_matula_psystem.cpp
 )
 
 target_link_libraries(cog0_tests PRIVATE cog0lib)

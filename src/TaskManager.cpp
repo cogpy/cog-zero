@@ -109,7 +109,9 @@ Task::Ptr TaskManager::createTask(const std::string& name,
     auto t   = std::make_shared<Task>(_nextTaskId++, name, desc, prio);
     t->action = std::move(action);
     t->atom  = makeTaskAtom(*t);
-    logger().debug("[TaskManager] Task created: " + t->toStr());
+    if (logger().level() <= LogLevel::DEBUG) {
+        logger().debug("[TaskManager] Task created: " + t->toStr());
+    }
     return t;
 }
 
@@ -139,7 +141,11 @@ bool TaskManager::executeNext() {
 
     if (_queue.empty()) return false;
 
-    auto& t = _queue.front();
+    // Pop task by value (strong shared_ptr) BEFORE invoking action so that
+    // re-entrant enqueue()/sortQueue() calls inside t->action() cannot
+    // invalidate references or cause the wrong element to be erased.
+    Task::Ptr t = _queue.front();
+    _queue.erase(_queue.begin());
     logger().info("[TaskManager] Executing: " + t->toStr());
 
     bool ok = true;
@@ -156,7 +162,6 @@ bool TaskManager::executeNext() {
     t->failed      = !ok;
     t->completedAt = std::chrono::steady_clock::now();
 
-    _queue.erase(_queue.begin());
     return true;
 }
 
@@ -210,13 +215,13 @@ Handle TaskManager::makeTaskAtom(const Task& t) {
     auto link = _store->addLink(AtomType::EVALUATION,
                                 {_store->addNode(AtomType::PREDICATE, "has-priority"),
                                  _store->addLink(AtomType::LIST, {taskNode, prioNode})});
-    link->setTV(TruthValue{1.0, 1.0});
+    _store->setTV(link, TruthValue{1.0, 1.0});
     return taskNode;
 }
 
 Handle TaskManager::makeGoalAtom(const Goal& g) {
     auto goalNode = _store->addNode(AtomType::CONCEPT, "Goal:" + g.name);
-    goalNode->setTV(TruthValue{g.priority > 0.0 ? g.priority : 1.0, 1.0});
+    _store->setTV(goalNode, TruthValue{g.priority > 0.0 ? g.priority : 1.0, 1.0});
     return goalNode;
 }
 

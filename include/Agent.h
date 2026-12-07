@@ -22,6 +22,8 @@
 #include "ActionScheduler.h"
 #include "EpisodicMemory.h"
 #include "KnowledgeIntegrator.h"
+#include "NeuroSymbolicHemisphere.h"
+#include "OrchestratorSubsystems.h"
 
 namespace cog0 {
 
@@ -37,6 +39,8 @@ struct AgentConfig {
     bool        enablePlanning  = true;
     bool        enableAction    = true;
     bool        enableReflection = true;
+    bool        enableNeuroSymbolic = false;     // lockstep (story) <-> [world] step per cycle
+    bool        enableParallelHemisphere = false;// parallel async (story) thread + fast [world] physis
     size_t      maxTasksPerCycle = 3;  // max tasks executed per cognitive cycle
     bool        verbose       = false;
 };
@@ -58,6 +62,24 @@ public:
     ActionScheduler&   actionScheduler()   { return *_scheduler; }
     KnowledgeIntegrator& knowledgeIntegrator() { return *_knowledge; }
     EpisodicMemory&    episodicMemory()    { return *_episodic; }
+    NeuroSymbolicHemisphere& hemisphere();
+    CognitiveBridge&   bridge()            { return *_bridge; }
+    TemporalAttentionEngine& temporalAttention() { return *_temporalAttention; }
+    LlmCortexClient&   cortex()            { return *_cortex; }
+
+    // Dual-hemisphere neuro-symbolic complementarity step:
+    // grounds [world] -> updates (story) logos -> injects top-down resonance -> steps physis
+    HemisphereStepMetrics stepHemisphere(const std::string& focusConcept = "");
+
+    // Non-blocking parallel hemisphere submission: enqueues a narrative beat onto
+    // the dedicated background (story) thread so [world] keeps full native speed.
+    void pushStoryBeat(const std::string& focusConcept);
+    void startParallelHemisphere();
+    void stopParallelHemisphere();
+
+    // Shared-ownership accessors (for MonitoringServer, external bridges, etc.)
+    std::shared_ptr<AtomStore>     atomStorePtr()     const { return _store; }
+    std::shared_ptr<CognitiveLoop> cognitiveLoopPtr() const { return _loop; }
 
     [[nodiscard]] const std::string& name() const { return _cfg.name; }
 
@@ -98,9 +120,12 @@ public:
 
     // Status / diagnostics
     [[nodiscard]] std::string statusReport() const;
+    /// JSON fragment of live dual-hemisphere telemetry (for MonitoringServer /metrics & WS)
+    [[nodiscard]] std::string hemisphereMetricsJson() const;
 
     // Serialization for migration
     [[nodiscard]] std::string serialize() const;
+    bool restoreFromJson(const std::string& data);
     static std::unique_ptr<Agent> deserialize(const std::string& data, AgentConfig cfg = {});
 
 private:
@@ -113,6 +138,10 @@ private:
     std::shared_ptr<ActionScheduler>   _scheduler;
     std::shared_ptr<KnowledgeIntegrator> _knowledge;
     std::shared_ptr<EpisodicMemory>    _episodic;
+    std::shared_ptr<NeuroSymbolicHemisphere> _hemisphere;
+    std::shared_ptr<CognitiveBridge>   _bridge;
+    std::shared_ptr<TemporalAttentionEngine> _temporalAttention;
+    std::shared_ptr<LlmCortexClient>   _cortex;
 
     void buildDefaultRules();
 };

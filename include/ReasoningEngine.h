@@ -13,11 +13,24 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "AtomStore.h"
 
 namespace cog0 {
+
+// -----------------------------------------------------------------------
+// VariableBinding & ProofResult — pattern matching and backward chaining
+
+using VariableBinding = std::unordered_map<std::string, Handle>;
+
+struct ProofResult {
+    bool                     proved     = false;
+    double                   strength   = 0.0;
+    double                   confidence = 0.0;
+    std::vector<std::string> steps;
+};
 
 // -----------------------------------------------------------------------
 // InferenceRule — a named rule with a condition predicate and action
@@ -77,11 +90,27 @@ public:
     [[nodiscard]] bool queryExists(AtomType t, const std::string& name) const;
 
     // Query: is the inheritance A -> B present?
-    [[nodiscard]] bool queryInherits(const std::string& child, const std::string& parent) const;
+    // When transitive is true, falls back to backward-chaining proof search.
+    [[nodiscard]] bool queryInherits(const std::string& child,
+                                     const std::string& parent,
+                                     bool transitive = false) const;
 
     // Query: is the evaluation (pred, arg) present with strength >= threshold?
     [[nodiscard]] bool queryEval(const std::string& pred, const std::string& arg,
                    double threshold = 0.5) const;
+
+    // Structural pattern matching with AtomType::VARIABLE unification.
+    // Supports arbitrary nested links and enforces consistent bindings for
+    // repeated variables (e.g. Similarity(?X, ?X)). Skips template atoms
+    // containing VariableNodes in the store.
+    [[nodiscard]] std::vector<VariableBinding> matchPattern(const Handle& pattern) const;
+
+    // Cycle-safe shortest-path backward-chaining proof search over active
+    // (transportEnabled) INHERITANCE and IMPLICATION links.
+    [[nodiscard]] ProofResult proveInherits(const std::string& child,
+                                            const std::string& parent,
+                                            size_t maxDepth = 16,
+                                            double minStrength = 0.5) const;
 
     [[nodiscard]] std::string statusReport() const;
 
