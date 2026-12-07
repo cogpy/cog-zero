@@ -25,6 +25,8 @@
 #include "NeuroSymbolicHemisphere.h"
 #include "OrchestratorSubsystems.h"
 #include "TinyCortexNN.h"
+#include "ActionLogicCortex.h"
+#include "CognitiveSpecializations.h"
 
 namespace cog0 {
 
@@ -68,6 +70,24 @@ public:
     TemporalAttentionEngine& temporalAttention() { return *_temporalAttention; }
     LlmCortexClient&   cortex()            { return *_cortex; }
     TinyCortexNN&      tinyCortex();
+    CognitiveOrchestrator& cognitiveOrchestrator();
+    SubsystemCortexBank&   cortexBank();
+    OpenPsiEngine&         openPsi();
+    GhostEngine&           ghost();
+    EvaBehaviorEngine&     eva();
+
+    /// Switch or query active cognitive persona (default|psi|ghost|eva|full).
+    void setPersona(CognitivePersona p);
+    [[nodiscard]] CognitivePersona persona() const;
+
+    /// Integrated vertical cognitive turn (OpenPsi -> GHOST -> Eva -> AtomStore)
+    /// driven by per-subsystem n-m-...-n Action-Logic specialists & TinyCortexNN fallback.
+    CognitiveTurnResult converseCognitive(const std::string& userText);
+    CognitiveTurnResult converseCognitive(const std::string& userText, CognitivePersona overridePersona);
+
+    /// Harvest synthetic traces from the live AtomStore and pretrain subsystem cartridges.
+    PretrainReport pretrainSubsystem(SubsystemId sub, size_t epochs = 40, float lr = 6e-3f);
+    std::vector<PretrainReport> pretrainAllSubsystems(size_t epochs = 40, float lr = 6e-3f);
 
     /// In-process zero-Python grounded chat turn: builds live [world] summary from AtomStore
     /// + hemisphere, generates scoped reply via TinyCortexNN, admits FACT/INHERITS/CONTRADICTS/BEAT
@@ -155,6 +175,8 @@ private:
     std::shared_ptr<TemporalAttentionEngine> _temporalAttention;
     std::shared_ptr<LlmCortexClient>   _cortex;
     std::shared_ptr<TinyCortexNN>      _tinyCortex;
+    std::shared_ptr<CognitiveOrchestrator> _orchestrator;
+    CognitivePersona                   _persona = CognitivePersona::DEFAULT;
 
     void buildDefaultRules();
 };

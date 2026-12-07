@@ -119,6 +119,8 @@ foreach(_h
     OrchestratorSubsystems
     MatulaPSystem
     TinyCortexNN
+    ActionLogicCortex
+    CognitiveSpecializations
 )
     file(CREATE_LINK
         "${COG0_ROOT_INCLUDE_DIR}/${_h}.h"
@@ -166,6 +168,8 @@ set(COG0_SOURCES
     ${COG0_SRC_DIR}/OrchestratorSubsystems.cpp
     ${COG0_SRC_DIR}/MatulaPSystem.cpp
     ${COG0_SRC_DIR}/TinyCortexNN.cpp
+    ${COG0_SRC_DIR}/ActionLogicCortex.cpp
+    ${COG0_SRC_DIR}/CognitiveSpecializations.cpp
 )
 
 add_library(cog0lib STATIC ${COG0_SOURCES})

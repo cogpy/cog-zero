@@ -108,6 +108,7 @@ public:
 
     const TinyCortexConfig& config() const { return _cfg; }
     size_t paramCount() const { return _params.size(); }
+    uint64_t trainSteps() const { return _adamStep; }
 
     /// Incremental single-token forward pass using causal KV-cache (pos = cache.seqLen).
     /// Returns logits [vocabSize] for predicting token at pos + 1.

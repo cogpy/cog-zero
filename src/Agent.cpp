@@ -178,6 +178,63 @@ TinyCortexNN& Agent::tinyCortex() {
     return *_tinyCortex;
 }
 
+CognitiveOrchestrator& Agent::cognitiveOrchestrator() {
+    if (!_orchestrator) {
+        _orchestrator = std::make_shared<CognitiveOrchestrator>(32);
+        _orchestrator->setPersona(_persona);
+    }
+    return *_orchestrator;
+}
+
+SubsystemCortexBank& Agent::cortexBank() {
+    return cognitiveOrchestrator().cortexBank();
+}
+
+OpenPsiEngine& Agent::openPsi() {
+    return cognitiveOrchestrator().openPsi();
+}
+
+GhostEngine& Agent::ghost() {
+    return cognitiveOrchestrator().ghost();
+}
+
+EvaBehaviorEngine& Agent::eva() {
+    return cognitiveOrchestrator().eva();
+}
+
+void Agent::setPersona(CognitivePersona p) {
+    _persona = p;
+    if (_orchestrator) _orchestrator->setPersona(p);
+}
+
+CognitivePersona Agent::persona() const {
+    return _persona;
+}
+
+CognitiveTurnResult Agent::converseCognitive(const std::string& userText) {
+    CognitivePersona effective = (_persona == CognitivePersona::DEFAULT)
+                               ? CognitivePersona::FULL
+                               : _persona;
+    return converseCognitive(userText, effective);
+}
+
+CognitiveTurnResult Agent::converseCognitive(const std::string& userText,
+                                             CognitivePersona overridePersona) {
+    std::string summary = buildWorldSummary(6);
+    return cognitiveOrchestrator().converse(
+        *_store, *_reasoning, _tinyCortex.get(), summary, userText, overridePersona);
+}
+
+PretrainReport Agent::pretrainSubsystem(SubsystemId sub, size_t epochs, float lr) {
+    return AtomSpaceTraceHarvester::pretrainSubsystem(
+        *_store, *_reasoning, cortexBank(), sub, epochs, lr);
+}
+
+std::vector<PretrainReport> Agent::pretrainAllSubsystems(size_t epochs, float lr) {
+    return AtomSpaceTraceHarvester::pretrainAll(
+        *_store, *_reasoning, cortexBank(), epochs, lr);
+}
+
 std::string Agent::buildWorldSummary(size_t maxConcepts) const {
     std::ostringstream oss;
     if (_hemisphere) {

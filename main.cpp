@@ -123,7 +123,15 @@ CliArgs parseArgs(int argc, char** argv) {
                 "  mode                   Show neuromodulation bus & active cognitive mode\n"
                 "  ecan [steps]           Run ECAN attention rent & Hebbian importance spreading\n"
                 "  evolve                 Run MOSES-style symbolic rule evolution demo\n"
-                "  chat <message>         Run in-process C++ TinyCortexNN grounded turn\n"
+                "  chat <message>         Run in-process C++ TinyCortexNN (or active persona) turn\n"
+                "  converse <message>     Run vertical OpenPsi -> GHOST -> Eva -> AtomStore turn\n"
+                "  persona [mode]         Show/set cognitive persona (default|psi|ghost|eva|full)\n"
+                "  pretrain <sub|all> [E] Harvest AtomSpace traces & pretrain n-m-...-n cartridges\n"
+                "  cortex-bank            Inspect per-subsystem n-m-...-n topologies & metrics\n"
+                "  save-cartridge <s> <f> Save subsystem Action-Logic binary cartridge\n"
+                "  load-cartridge <s> <f> Load subsystem Action-Logic binary cartridge\n"
+                "  psi-status             Show OpenPsi urges, modulators, emotion & active goal\n"
+                "  ghost-rule <t>|<p>=><r> Register a live GHOST dialogue rule\n"
                 "  train-cortex <q> => <a> Online-train TinyCortexNN in-process\n"
                 "  save-cortex <file>     Save TinyCortexNN binary checkpoint\n"
                 "  load-cortex <file>     Load TinyCortexNN binary checkpoint\n"
@@ -192,11 +200,12 @@ namespace col {
 
 #ifdef COG0_HAVE_READLINE
 static const char* const s_rlWords[] = {
-    "achieve", "analogy", "atoms", "attend", "chat", "contradict", "ecan", "episode", "episodes",
-    "evolve", "exit", "export", "goal", "goals", "help", "import", "infer", "knowledge",
-    "link", "load", "load-cortex", "mode", "monitor", "percept", "physis", "predict", "prove",
-    "query", "quit", "rule", "run", "save", "save-cortex", "status", "story", "task", "tokenize",
-    "train-cortex", nullptr
+    "achieve", "analogy", "atoms", "attend", "chat", "contradict", "converse", "cortex-bank",
+    "ecan", "episode", "episodes", "evolve", "exit", "export", "ghost-rule", "goal", "goals",
+    "help", "import", "infer", "knowledge", "link", "load", "load-cartridge", "load-cortex",
+    "mode", "monitor", "percept", "persona", "physis", "predict", "pretrain", "prove",
+    "psi-status", "query", "quit", "rule", "run", "save", "save-cartridge", "save-cortex",
+    "status", "story", "task", "tokenize", "train-cortex", nullptr
 };
 
 static char* rl_generator(const char* text, int state) {
@@ -322,7 +331,17 @@ void printHelp() {
         "  mode                           Show neuromodulation hormones & cognitive mode\n"
         "  ecan [steps]                   Run ECAN attention rent & Hebbian spreading\n"
         "  evolve                         Run MOSES-style symbolic AST rule synthesis\n"
-        "  chat <message>                 Run in-process C++ TinyCortexNN grounded turn\n"
+        "  chat <message>                 Run in-process TinyCortexNN (or active persona) turn\n"
+        "  converse <message>             Run vertical OpenPsi -> GHOST -> Eva -> AtomStore turn\n"
+        "  persona [default|psi|ghost|eva|full]\n"
+        "                                 Show or switch active cognitive specialization\n"
+        "  pretrain <sub|all> [epochs]    Pretrain n-m-...-n cartridge(s) from live AtomSpace\n"
+        "  cortex-bank                    Show all 8 subsystem n-m-...-n topologies & accuracy\n"
+        "  save-cartridge <sub> <file>    Save subsystem Action-Logic binary cartridge\n"
+        "  load-cartridge <sub> <file>    Load subsystem Action-Logic binary cartridge\n"
+        "  psi-status                     Show OpenPsi urges, modulators, emotion & goal\n"
+        "  ghost-rule <topic> | <pat> => <reply>\n"
+        "                                 Add a live GHOST dialogue rule\n"
         "  train-cortex <q> => <a>        Online-train TinyCortexNN in-process\n"
         "  save-cortex <file>             Save TinyCortexNN binary checkpoint\n"
         "  load-cortex <file>             Load TinyCortexNN binary checkpoint\n"
@@ -795,12 +814,175 @@ bool executeCommand(const std::string& line,
         std::getline(iss, msg);
         if (!msg.empty() && msg[0] == ' ') msg = msg.substr(1);
         if (msg.empty()) { std::cerr << col::red("Usage: chat <message>") << "\n"; return true; }
-        auto res = agent.chatLocal(msg);
+        if (agent.persona() != CognitivePersona::DEFAULT) {
+            auto turn = agent.converseCognitive(msg, agent.persona());
+            if (!quiet) {
+                std::cout << col::boldCyan("[" + std::string(personaName(turn.persona)) + "] ")
+                          << turn.reply << "\n";
+                if (turn.persona == CognitivePersona::FULL) {
+                    std::cout << col::yellow("  " + turn.eva.toTelemetryLine()) << "\n";
+                    std::cout << col::yellow("  [ISA] ");
+                    for (size_t i = 0; i < turn.actionLogicTrace.size(); ++i) {
+                        if (i > 0) std::cout << " -> ";
+                        std::cout << turn.actionLogicTrace[i];
+                    }
+                    std::cout << " (" << turn.elapsedMs << " ms)\n";
+                }
+            }
+        } else {
+            auto res = agent.chatLocal(msg);
+            if (!quiet) {
+                std::cout << col::boldCyan("[TinyCortexNN] ") << res.text << "\n";
+                std::cout << col::yellow("  (" + std::to_string(res.generatedTokens.size())
+                          + " tok, " + std::to_string(res.elapsedMs) + " ms, "
+                          + std::to_string(static_cast<int>(res.tokensPerSec)) + " tok/s)") << "\n";
+            }
+        }
+    } else if (cmd == "converse") {
+        std::string msg;
+        std::getline(iss, msg);
+        if (!msg.empty() && msg[0] == ' ') msg = msg.substr(1);
+        if (msg.empty()) { std::cerr << col::red("Usage: converse <message>") << "\n"; return true; }
+        auto turn = agent.converseCognitive(msg, CognitivePersona::FULL);
         if (!quiet) {
-            std::cout << col::boldCyan("[TinyCortexNN] ") << res.text << "\n";
-            std::cout << col::yellow("  (" + std::to_string(res.generatedTokens.size())
-                      + " tok, " + std::to_string(res.elapsedMs) + " ms, "
-                      + std::to_string(static_cast<int>(res.tokensPerSec)) + " tok/s)") << "\n";
+            std::cout << col::boldCyan("[OpenPsi:" + turn.psi.emotionLabel
+                      + " | GHOST:" + turn.ghost.matchedRuleId + "] ")
+                      << turn.reply << "\n";
+            std::cout << col::yellow("  " + turn.eva.toTelemetryLine()) << "\n";
+            std::cout << col::yellow("  [ISA] ");
+            for (size_t i = 0; i < turn.actionLogicTrace.size(); ++i) {
+                if (i > 0) std::cout << " -> ";
+                std::cout << turn.actionLogicTrace[i];
+            }
+            std::cout << " (" << turn.elapsedMs << " ms)\n";
+        }
+    } else if (cmd == "persona") {
+        std::string mode;
+        iss >> mode;
+        if (mode.empty()) {
+            if (!quiet) {
+                std::cout << col::green("Active persona: ") << personaName(agent.persona()) << "\n";
+            }
+        } else {
+            CognitivePersona p{};
+            if (!parsePersona(mode, p)) {
+                std::cerr << col::red("Usage: persona [default|psi|ghost|eva|full]") << "\n";
+                return true;
+            }
+            agent.setPersona(p);
+            if (!quiet) {
+                std::cout << col::green("Switched cognitive persona to: ")
+                          << personaName(agent.persona()) << "\n";
+            }
+        }
+    } else if (cmd == "pretrain") {
+        std::string target;
+        size_t epochs = 40;
+        iss >> target;
+        if (target.empty()) {
+            std::cerr << col::red("Usage: pretrain <atomspace|pln|ecan|moses|memory|psi|ghost|eva|all> [epochs]") << "\n";
+            return true;
+        }
+        if (iss >> epochs) {
+            if (epochs == 0) epochs = 1;
+        }
+        std::string lower = target;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        if (lower == "all") {
+            auto reps = agent.pretrainAllSubsystems(epochs);
+            if (!quiet) {
+                std::cout << col::boldYellow("=== Pretrained All 8 Subsystem Cartridges (epochs="
+                          + std::to_string(epochs) + ") ===") << "\n";
+                for (const auto& r : reps) {
+                    std::cout << "  " << subsystemName(r.subsystem)
+                              << "  traces=" << r.tracesHarvested
+                              << "  loss=" << r.initialLoss << " -> " << r.finalLoss
+                              << "  acc=" << static_cast<int>(r.finalAcc * 100.0f) << "%"
+                              << "  reconMSE=" << r.finalReconMse
+                              << "  (" << r.elapsedMs << " ms)\n";
+                }
+            }
+        } else {
+            SubsystemId sub{};
+            if (!parseSubsystemId(target, sub)) {
+                std::cerr << col::red("Unknown subsystem '" + target + "'") << "\n";
+                return true;
+            }
+            auto r = agent.pretrainSubsystem(sub, epochs);
+            if (!quiet) {
+                std::cout << col::green("Pretrained ") << subsystemName(r.subsystem)
+                          << " (" << agent.cortexBank().net(sub).architectureString() << "): "
+                          << r.tracesHarvested << " traces, loss="
+                          << r.initialLoss << " -> " << r.finalLoss
+                          << ", acc=" << static_cast<int>(r.finalAcc * 100.0f) << "%"
+                          << ", reconMSE=" << r.finalReconMse
+                          << " (" << r.elapsedMs << " ms)\n";
+            }
+        }
+    } else if (cmd == "cortex-bank") {
+        if (!quiet) std::cout << agent.cortexBank().summaryReport();
+    } else if (cmd == "save-cartridge") {
+        std::string target, path;
+        iss >> target >> path;
+        SubsystemId sub{};
+        if (target.empty() || path.empty() || !parseSubsystemId(target, sub)) {
+            std::cerr << col::red("Usage: save-cartridge <subsystem> <file>") << "\n";
+            return true;
+        }
+        if (agent.cortexBank().saveCartridge(sub, path)) {
+            if (!quiet) std::cout << col::green("Saved ") << subsystemName(sub) << " cartridge: " << path << "\n";
+        } else {
+            std::cerr << col::red("save-cartridge: failed to write '" + path + "'") << "\n";
+        }
+    } else if (cmd == "load-cartridge") {
+        std::string target, path;
+        iss >> target >> path;
+        SubsystemId sub{};
+        if (target.empty() || path.empty() || !parseSubsystemId(target, sub)) {
+            std::cerr << col::red("Usage: load-cartridge <subsystem> <file>") << "\n";
+            return true;
+        }
+        if (agent.cortexBank().loadCartridge(sub, path)) {
+            if (!quiet) {
+                std::cout << col::green("Loaded ") << subsystemName(sub) << " cartridge: " << path
+                          << " (" << agent.cortexBank().net(sub).architectureString()
+                          << ", " << agent.cortexBank().net(sub).paramCount() << " params)\n";
+            }
+        } else {
+            std::cerr << col::red("load-cartridge: failed to read '" + path + "'") << "\n";
+        }
+    } else if (cmd == "psi-status") {
+        if (!quiet) std::cout << agent.openPsi().statusReport();
+    } else if (cmd == "ghost-rule") {
+        std::string rest;
+        std::getline(iss, rest);
+        if (!rest.empty() && rest[0] == ' ') rest = rest.substr(1);
+        auto bar = rest.find('|');
+        auto sep = rest.find("=>");
+        if (bar == std::string::npos || sep == std::string::npos || sep < bar) {
+            std::cerr << col::red("Usage: ghost-rule <topic> | <pattern> => <response>") << "\n";
+            return true;
+        }
+        auto trim = [](std::string s) {
+            size_t b = s.find_first_not_of(" \t\r\n");
+            if (b == std::string::npos) return std::string();
+            size_t e = s.find_last_not_of(" \t\r\n");
+            return s.substr(b, e - b + 1);
+        };
+        GhostRule r;
+        r.topic            = trim(rest.substr(0, bar));
+        r.pattern          = trim(rest.substr(bar + 1, sep - bar - 1));
+        r.responseTemplate = trim(rest.substr(sep + 2));
+        r.priority         = 3.0f;
+        if (r.topic.empty() || r.pattern.empty() || r.responseTemplate.empty()) {
+            std::cerr << col::red("Usage: ghost-rule <topic> | <pattern> => <response>") << "\n";
+            return true;
+        }
+        agent.ghost().addRule(r);
+        if (!quiet) {
+            std::cout << col::green("Registered GHOST rule [") << r.topic << "] '"
+                      << r.pattern << "' => '" << r.responseTemplate << "'\n";
         }
     } else if (cmd == "train-cortex") {
         std::string rest;
