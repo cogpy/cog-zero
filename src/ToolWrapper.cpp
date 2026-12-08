@@ -19,7 +19,6 @@
 #include <cstdio>
 #include <cstring>
 #include <array>
-#include <cmath>
 
 // POSIX headers for network/subprocess operations
 #ifdef __unix__
@@ -211,7 +210,7 @@ void ToolWrapper::initializeToolAtom()
     
     // Set truth value to indicate tool is available
     TruthValuePtr tv = SimpleTruthValue::createTV(1.0, 1.0);
-    _tool_atom->setTruthValue(tv);
+    _tool_atom->setValue(truth_key(), tv);
     
     // Create type annotation
     Handle tool_type_atom = _atomspace->add_node(CONCEPT_NODE, "ToolType");
@@ -242,44 +241,38 @@ ToolResult ToolWrapper::execute(const ToolExecutionContext& context)
     ToolResult result;
     
     try {
-        // Prefer an explicit custom executor (set by RestApiAdapter / RosBehaviorBridge)
-        // over the built-in type dispatch so adapters fully own their invocation path.
-        if (_custom_executor) {
-            result = executeCustomTool(context);
-        } else {
-            // Execute based on tool type
-            switch (_tool_type) {
-                case ToolType::EXTERNAL_REST_API:
-                    result = executeRESTTool(context);
-                    break;
-
-                case ToolType::ROS_BEHAVIOR:
-                    result = executeROSBehavior(context);
-                    break;
-
-                case ToolType::PYTHON_SCRIPT:
-                    result = executePythonScript(context);
-                    break;
-
-                case ToolType::SHELL_COMMAND:
-                    result = executeShellCommand(context);
-                    break;
-
-                case ToolType::ATOMSPACE_QUERY:
-                    result = executeAtomSpaceQuery(context);
-                    break;
-
-                case ToolType::CUSTOM:
-                    result = executeCustomTool(context);
-                    break;
-
-                default:
-                    result = ToolResult(ToolStatus::FAILED);
-                    result.setErrorMessage("Unknown tool type");
-                    break;
-            }
+        // Execute based on tool type
+        switch (_tool_type) {
+            case ToolType::EXTERNAL_REST_API:
+                result = executeRESTTool(context);
+                break;
+                
+            case ToolType::ROS_BEHAVIOR:
+                result = executeROSBehavior(context);
+                break;
+                
+            case ToolType::PYTHON_SCRIPT:
+                result = executePythonScript(context);
+                break;
+                
+            case ToolType::SHELL_COMMAND:
+                result = executeShellCommand(context);
+                break;
+                
+            case ToolType::ATOMSPACE_QUERY:
+                result = executeAtomSpaceQuery(context);
+                break;
+                
+            case ToolType::CUSTOM:
+                result = executeCustomTool(context);
+                break;
+                
+            default:
+                result = ToolResult(ToolStatus::FAILED);
+                result.setErrorMessage("Unknown tool type");
+                break;
         }
-
+        
     } catch (const std::exception& e) {
         result = ToolResult(ToolStatus::FAILED);
         result.setErrorMessage(std::string("Exception during execution: ") + e.what());
@@ -344,120 +337,79 @@ ToolResult ToolWrapper::executeRESTTool(const ToolExecutionContext& context)
     std::string body = context.hasParameter("body") ? context.getParameter("body") : "";
     
 #ifdef __unix__
-    // Parse endpoint URL: scheme://host[:port][/path]
-    std::string host;
+    // Parse endpoint URL: expected format "host:port" or "host" (default port 80)
+    std::string host = _tool_endpoint;
     int port = 80;
-    {
-        std::string endpoint = _tool_endpoint;
-        if (endpoint.rfind("https://", 0) == 0) {
-            endpoint = endpoint.substr(8);
-            port = 443;  // Note: HTTPS requires TLS which we don't implement here
-        } else if (endpoint.rfind("http://", 0) == 0) {
-            endpoint = endpoint.substr(7);
-            port = 80;
-        }
-        size_t slash = endpoint.find('/');
-        std::string hostport = (slash == std::string::npos) ? endpoint : endpoint.substr(0, slash);
-        if (slash != std::string::npos && path == "/") {
-            path = endpoint.substr(slash);
-        }
-        size_t colon = hostport.rfind(':');
-        if (colon != std::string::npos) {
-            host = hostport.substr(0, colon);
-            try { port = std::stoi(hostport.substr(colon + 1)); } catch (...) {}
-        } else {
-            host = hostport;
-        }
+    
+    size_t colonPos = host.find(':');
+    if (colonPos != std::string::npos) {
+        port = std::stoi(host.substr(colonPos + 1));
+        host = host.substr(0, colonPos);
     }
-
+    
+    // Strip protocol prefix if present
+    if (host.find("http://") == 0) {
+        host = host.substr(7);
+    } else if (host.find("https://") == 0) {
+        host = host.substr(8);
+        port = 443;  // Note: HTTPS requires TLS which we don't implement here
+    }
+    
+    // Extract path from host if included
+    size_t slashPos = host.find('/');
+    if (slashPos != std::string::npos) {
+        if (path == "/") {
+            path = host.substr(slashPos);
+        }
+        host = host.substr(0, slashPos);
+    }
+    
     // Create socket
     int sockfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sockfd < 0) {
-        // Network unavailable - return simulated success for testing
-        logger().debug() << "[ToolWrapper] Network unavailable, returning simulated response";
-        result.setOutput("HTTP " + method + " " + _tool_endpoint + path + " (simulated - no network)");
+        logger().error() << "[ToolWrapper] Failed to open socket for " << _tool_endpoint;
+        result.setStatus(ToolStatus::FAILED);
+        result.setErrorMessage("Socket creation failed for " + _tool_endpoint);
         result.setMetadata("endpoint", _tool_endpoint);
         result.setMetadata("method", method);
-        result.setMetadata("simulated", "true");
         return result;
     }
-
-    // Non-blocking connect with timeout so sandboxed/offline runs cannot hang.
-    double timeout_ms = context.getTimeout() > 0.0 ? context.getTimeout() : 1000.0;
-    if (timeout_ms > 5000.0) timeout_ms = 5000.0;
-    int flags = fcntl(sockfd, F_GETFL, 0);
-    if (flags >= 0) {
-        fcntl(sockfd, F_SETFL, flags | O_NONBLOCK);
-    }
-
+    
+    // Set socket timeout
+    struct timeval tv;
+    tv.tv_sec = static_cast<long>(context.getTimeout() / 1000.0);
+    tv.tv_usec = static_cast<long>(static_cast<int>(context.getTimeout()) % 1000 * 1000);
+    setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    
     // Resolve hostname
     struct hostent* server = gethostbyname(host.c_str());
     if (server == nullptr) {
         close(sockfd);
-        // DNS resolution failed - return simulated response
-        logger().debug() << "[ToolWrapper] DNS resolution failed, returning simulated response";
-        result.setOutput("HTTP " + method + " " + _tool_endpoint + path + " (simulated - DNS failed)");
+        logger().error() << "[ToolWrapper] DNS resolution failed for host: " << host;
+        result.setStatus(ToolStatus::FAILED);
+        result.setErrorMessage("DNS resolution failed for host: " + host);
         result.setMetadata("endpoint", _tool_endpoint);
         result.setMetadata("method", method);
-        result.setMetadata("simulated", "true");
         return result;
     }
-
+    
     // Connect to server
     struct sockaddr_in serv_addr;
     memset(&serv_addr, 0, sizeof(serv_addr));
     serv_addr.sin_family = AF_INET;
     memcpy(&serv_addr.sin_addr.s_addr, server->h_addr, static_cast<size_t>(server->h_length));
     serv_addr.sin_port = htons(static_cast<uint16_t>(port));
-
-    int cret = connect(sockfd, reinterpret_cast<struct sockaddr*>(&serv_addr), sizeof(serv_addr));
-    if (cret < 0 && errno != EINPROGRESS) {
+    
+    if (connect(sockfd, reinterpret_cast<struct sockaddr*>(&serv_addr), sizeof(serv_addr)) < 0) {
         close(sockfd);
-        logger().debug() << "[ToolWrapper] Connection failed, returning simulated response";
-        result.setOutput("HTTP " + method + " " + _tool_endpoint + path + " (simulated - connection failed)");
+        logger().error() << "[ToolWrapper] Connection failed to " << host << ":" << port;
+        result.setStatus(ToolStatus::FAILED);
+        result.setErrorMessage("Connection failed to " + host + ":" + std::to_string(port));
         result.setMetadata("endpoint", _tool_endpoint);
         result.setMetadata("method", method);
-        result.setMetadata("simulated", "true");
         return result;
     }
-    if (cret < 0 && errno == EINPROGRESS) {
-        fd_set wfds;
-        FD_ZERO(&wfds);
-        FD_SET(sockfd, &wfds);
-        struct timeval tv;
-        tv.tv_sec = static_cast<long>(timeout_ms / 1000.0);
-        tv.tv_usec = static_cast<long>(std::fmod(timeout_ms, 1000.0) * 1000.0);
-        int sel = select(sockfd + 1, nullptr, &wfds, nullptr, &tv);
-        if (sel <= 0) {
-            close(sockfd);
-            result.setStatus(ToolStatus::TIMEOUT);
-            result.setErrorMessage("REST connect timed out");
-            result.setMetadata("endpoint", _tool_endpoint);
-            result.setMetadata("method", method);
-            result.setMetadata("simulated", "true");
-            return result;
-        }
-        int so_error = 0;
-        socklen_t len = sizeof(so_error);
-        getsockopt(sockfd, SOL_SOCKET, SO_ERROR, &so_error, &len);
-        if (so_error != 0) {
-            close(sockfd);
-            result.setOutput("HTTP " + method + " " + _tool_endpoint + path + " (simulated - connection failed)");
-            result.setMetadata("endpoint", _tool_endpoint);
-            result.setMetadata("method", method);
-            result.setMetadata("simulated", "true");
-            return result;
-        }
-    }
-    // Restore blocking mode with I/O timeouts for send/recv.
-    if (flags >= 0) {
-        fcntl(sockfd, F_SETFL, flags);
-    }
-    struct timeval iotv;
-    iotv.tv_sec = static_cast<long>(timeout_ms / 1000.0);
-    iotv.tv_usec = static_cast<long>(std::fmod(timeout_ms, 1000.0) * 1000.0);
-    setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &iotv, sizeof(iotv));
-    setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &iotv, sizeof(iotv));
     
     // Build HTTP/1.1 request
     std::ostringstream request;
@@ -528,14 +480,12 @@ ToolResult ToolWrapper::executeRESTTool(const ToolExecutionContext& context)
     result.setMetadata("endpoint", _tool_endpoint);
     result.setMetadata("method", method);
     result.setMetadata("status_line", statusLine);
-    result.setMetadata("simulated", "false");
     
 #else
-    // Non-Unix platform - return simulated response
-    result.setOutput("HTTP " + method + " " + _tool_endpoint + path + " (simulated - platform not supported)");
+    result.setStatus(ToolStatus::FAILED);
+    result.setErrorMessage("POSIX socket HTTP transport unsupported on this platform");
     result.setMetadata("endpoint", _tool_endpoint);
     result.setMetadata("method", method);
-    result.setMetadata("simulated", "true");
 #endif
     
     logger().debug() << "[ToolWrapper] REST tool execution completed";
@@ -543,27 +493,17 @@ ToolResult ToolWrapper::executeRESTTool(const ToolExecutionContext& context)
     return result;
 }
 
-ToolResult ToolWrapper::executeROSBehavior(const ToolExecutionContext& context)
+ToolResult ToolWrapper::executeROSBehavior(const ToolExecutionContext& /*context*/)
 {
-    logger().debug() << "[ToolWrapper] Executing ROS behavior";
+    logger().warn() << "[ToolWrapper] ROS client library not linked for endpoint: " << _tool_endpoint;
     
-    ToolResult result(ToolStatus::COMPLETED);
-    
-    // TODO: Implement actual ROS topic/service interaction
-    // This would use ROS client libraries to publish/subscribe or call services
-    // For now, this is a placeholder implementation
-    
-    if (_tool_endpoint.empty()) {
-        result.setStatus(ToolStatus::FAILED);
-        result.setErrorMessage("ROS topic/service not configured");
-        return result;
+    ToolResult result(ToolStatus::FAILED);
+    result.setErrorMessage(_tool_endpoint.empty()
+        ? "ROS topic/service not configured"
+        : "ROS native transport unavailable for endpoint: " + _tool_endpoint);
+    if (!_tool_endpoint.empty()) {
+        result.setMetadata("ros_topic", _tool_endpoint);
     }
-    
-    result.setOutput("ROS behavior on " + _tool_endpoint + " (placeholder implementation)");
-    result.setMetadata("ros_topic", _tool_endpoint);
-    
-    logger().debug() << "[ToolWrapper] ROS behavior execution completed";
-    
     return result;
 }
 
@@ -645,10 +585,9 @@ ToolResult ToolWrapper::executePythonScript(const ToolExecutionContext& context)
     }
     
 #else
-    // Non-Unix platform - return simulated response
-    result.setOutput("Python script " + script + " (simulated - platform not supported)");
+    result.setStatus(ToolStatus::FAILED);
+    result.setErrorMessage("Script execution unsupported on this platform");
     result.setMetadata("script_path", script);
-    result.setMetadata("simulated", "true");
 #endif
     
     logger().debug() << "[ToolWrapper] Python script execution completed";
@@ -756,10 +695,9 @@ ToolResult ToolWrapper::executeShellCommand(const ToolExecutionContext& context)
     }
     
 #else
-    // Non-Unix platform - return simulated response
-    result.setOutput("Shell command " + command + " (simulated - platform not supported)");
+    result.setStatus(ToolStatus::FAILED);
+    result.setErrorMessage("Shell command execution unsupported on this platform");
     result.setMetadata("command", command);
-    result.setMetadata("simulated", "true");
 #endif
     
     logger().debug() << "[ToolWrapper] Shell command execution completed";
@@ -860,7 +798,7 @@ void ToolWrapper::recordExecutionInAtomSpace(const ToolExecutionContext& context
     try {
         // Create execution record atom
         std::string exec_id = "Execution_" + _tool_id + "_" + std::to_string(_execution_count);
-        Handle exec_atom = _atomspace->add_node(CONCEPT_NODE, exec_id);
+        Handle exec_atom = _atomspace->add_node(CONCEPT_NODE, std::move(exec_id));
         
         // Link execution to tool
         HandleSeq exec_link_seq;
@@ -871,7 +809,7 @@ void ToolWrapper::recordExecutionInAtomSpace(const ToolExecutionContext& context
         // Store result status as truth value
         double strength = result.isSuccess() ? 1.0 : 0.0;
         TruthValuePtr exec_tv = SimpleTruthValue::createTV(strength, 1.0);
-        exec_atom->setTruthValue(exec_tv);
+        exec_atom->setValue(truth_key(), exec_tv);
         
         logger().debug() << "[ToolWrapper] Execution recorded in AtomSpace: " << exec_atom->to_short_string();
         

@@ -37,11 +37,11 @@ size_t EpisodicMemory::record(const std::string& type,
     ep->timestamp     = std::chrono::steady_clock::now();
     ep->lastAccess    = ep->timestamp;
 
-    // Create atom representation
+    // Create atom representation (thread-safe AtomStore mutations)
     ep->atom = _store->addNode(AtomType::STATE,
                                "Episode:" + std::to_string(ep->id) + ":" + type);
-    ep->atom->setTV(TruthValue{importance, 0.9});
-    ep->atom->setSTI(importance);
+    _store->setTV(ep->atom, TruthValue{importance, 0.9});
+    _store->boostSTI(ep->atom, importance);
 
     _episodes.push_back(ep);
     _byId[ep->id] = ep;
@@ -144,7 +144,7 @@ size_t EpisodicMemory::forget(double importanceThreshold) {
             ++it;
         }
     }
-    if (forgotten > 0)
+    if (forgotten > 0 && logger().level() <= LogLevel::DEBUG)
         logger().debug("[EpisodicMemory] Forgot " + std::to_string(forgotten) +
                        " low-importance episodes");
     return forgotten;
@@ -163,7 +163,10 @@ size_t EpisodicMemory::size() const {
     return _episodes.size();
 }
 
-size_t EpisodicMemory::recalledCount() const { return _recalledCount; }
+size_t EpisodicMemory::recalledCount() const {
+    std::lock_guard<std::mutex> lock(_mutex);
+    return _recalledCount;
+}
 
 std::string EpisodicMemory::statusReport() const {
     std::lock_guard<std::mutex> lock(_mutex);

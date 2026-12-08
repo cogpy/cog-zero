@@ -280,6 +280,56 @@ R"HTML(<body>
 
     <div class="grid">
         <div class="card">
+            <h2>Dual-Hemisphere Logos &amp; Physis</h2>
+            <div class="metric-row">
+                <span class="label">Cognitive Mode</span>
+                <span class="value" id="cogMode">IDLE</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">(story) Surprise / Coherence</span>
+                <span class="value" id="storyMetrics">0.00 / 1.00</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">[world] Coherence / Tension</span>
+                <span class="value" id="worldMetrics">1.00 / 0.00</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Top Prediction</span>
+                <span class="value" id="topPrediction">-</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Abduced / Promoted</span>
+                <span class="value" id="abducedPromoted">0 / 0</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Echo Counterpoint</span>
+                <span class="value" id="echoCounterpoint">-</span>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Neuromodulation Bus</h2>
+            <div class="metric-row">
+                <span class="label">Norepinephrine (Arousal)</span>
+                <span class="value" id="nmNe">0.25</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Cortisol (Conflict)</span>
+                <span class="value" id="nmCort">0.05</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Dopamine (Coherence)</span>
+                <span class="value" id="nmDa">0.50</span>
+            </div>
+            <div class="metric-row">
+                <span class="label">Acetylcholine (Novelty)</span>
+                <span class="value" id="nmAch">0.25</span>
+            </div>
+        </div>
+    </div>
+
+    <div class="grid">
+        <div class="card">
             <h2>Active Goals</h2>
             <div class="goals-list" id="goalsList">
                 <div class="goal-item">
@@ -341,7 +391,17 @@ R"HTML(<body>
             pendingTasks: document.getElementById('pendingTasks'),
             goalsList: document.getElementById('goalsList'),
             atomsChart: document.getElementById('atomsChart'),
-            logOutput: document.getElementById('logOutput')
+            logOutput: document.getElementById('logOutput'),
+            cogMode: document.getElementById('cogMode'),
+            storyMetrics: document.getElementById('storyMetrics'),
+            worldMetrics: document.getElementById('worldMetrics'),
+            topPrediction: document.getElementById('topPrediction'),
+            abducedPromoted: document.getElementById('abducedPromoted'),
+            echoCounterpoint: document.getElementById('echoCounterpoint'),
+            nmNe: document.getElementById('nmNe'),
+            nmCort: document.getElementById('nmCort'),
+            nmDa: document.getElementById('nmDa'),
+            nmAch: document.getElementById('nmAch')
         };
 
         // ================================================================
@@ -437,6 +497,30 @@ R"HTML(<body>
             // Update goals list
             if (data.goals && Array.isArray(data.goals)) {
                 updateGoalsList(data.goals);
+            }
+
+            // Update dual-hemisphere neuro-symbolic telemetry
+            if (data.neuro_symbolic) {
+                const ns = data.neuro_symbolic;
+                if (ns.mode !== undefined) el.cogMode.textContent = ns.mode;
+                if (ns.surprise !== undefined && ns.narrative_coherence !== undefined) {
+                    el.storyMetrics.textContent =
+                        ns.surprise.toFixed(3) + ' / ' + ns.narrative_coherence.toFixed(3);
+                }
+                if (ns.world_coherence !== undefined && ns.contradiction_tension !== undefined) {
+                    el.worldMetrics.textContent =
+                        ns.world_coherence.toFixed(3) + ' / ' + ns.contradiction_tension.toFixed(3);
+                }
+                if (ns.top_prediction) el.topPrediction.textContent = ns.top_prediction;
+                if (ns.abduced !== undefined && ns.promoted !== undefined) {
+                    el.abducedPromoted.textContent = ns.abduced + ' / ' + ns.promoted;
+                }
+                el.echoCounterpoint.textContent =
+                    (ns.echo_active && ns.echo_counterpoint) ? ns.echo_counterpoint : '-';
+                if (ns.norepinephrine !== undefined) el.nmNe.textContent = ns.norepinephrine.toFixed(3);
+                if (ns.cortisol !== undefined) el.nmCort.textContent = ns.cortisol.toFixed(3);
+                if (ns.dopamine !== undefined) el.nmDa.textContent = ns.dopamine.toFixed(3);
+                if (ns.acetylcholine !== undefined) el.nmAch.textContent = ns.acetylcholine.toFixed(3);
             }
         }
 )HTML"

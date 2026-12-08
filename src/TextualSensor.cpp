@@ -24,6 +24,12 @@ PerceptInput TextualSensor::ingest(const std::string& text)
     return ingestWithSalience(text, salience);
 }
 
+PerceptInput TextualSensor::ingest(const std::string& text, const AtomStore& store)
+{
+    double salience = computeSalience(text, store);
+    return ingestWithSalience(text, salience);
+}
+
 PerceptInput TextualSensor::ingestWithSalience(const std::string& text, double salience)
 {
     PerceptInput p;
@@ -33,6 +39,28 @@ PerceptInput TextualSensor::ingestWithSalience(const std::string& text, double s
     p.salience = salience;
     ++_processedCount;
     return p;
+}
+
+double TextualSensor::computeSalience(const std::string& text, const AtomStore& store) const
+{
+    if (text.empty()) return 0.0;
+    double base = computeSalience(text);
+    std::string lower = text;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+
+    // Dynamic grounding: boost salience when text references active high-STI AtomStore concepts
+    double atomBoost = 0.0;
+    for (const auto& c : store.snapshotTopConcepts(32)) {
+        if (c.name.size() < 2) continue;
+        std::string cname = c.name;
+        std::transform(cname.begin(), cname.end(), cname.begin(),
+                       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        if (lower.find(cname) != std::string::npos) {
+            atomBoost += 0.15 + 0.25 * std::max(0.0, std::min(1.0, c.sti));
+        }
+    }
+    return std::min(1.0, std::max(0.0, base + std::min(0.45, atomBoost)));
 }
 
 double TextualSensor::computeSalience(const std::string& text) const

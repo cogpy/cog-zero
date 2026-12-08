@@ -203,6 +203,61 @@ int cog0_agent_has_concept(cog0_agent_t agent, const char* name);
 void cog0_agent_add_concept(cog0_agent_t agent, const char* name);
 
 /* -----------------------------------------------------------------------
+ * Dual-Hemisphere Neuro-Symbolic & ECAN Orchestration API
+ */
+
+/** Advance [world] differential physis by dt; returns world coherence in [0, 1]. */
+double cog0_agent_step_physics(cog0_agent_t agent, double dt);
+
+/** Assert a symbolic contradiction between concepts a and b; returns 1 on success. */
+int cog0_agent_assert_contradiction(cog0_agent_t agent,
+                                     const char*  a,
+                                     const char*  b,
+                                     double       strength);
+
+/** Execute one synchronous (story) <-> [world] step; returns surprise in [0, 1]. */
+double cog0_agent_step_story(cog0_agent_t agent, const char* focus_concept);
+
+/** Enqueue a narrative beat onto the non-blocking parallel (story) worker thread. */
+void cog0_agent_push_story_beat(cog0_agent_t agent, const char* focus_concept);
+
+/** Block until all enqueued async (story) beats have completed. */
+void cog0_agent_flush_story(cog0_agent_t agent);
+
+/** Return the top predicted next concept (malloc-allocated; caller must free()). */
+char* cog0_agent_predict_next(cog0_agent_t agent);
+
+/** Execute one ECAN importance-spreading & rent cycle. */
+void cog0_agent_step_ecan(cog0_agent_t agent);
+
+/** Return dual-hemisphere telemetry JSON object (malloc-allocated; caller must free()). */
+char* cog0_agent_metrics_json(cog0_agent_t agent);
+
+/** Add a typed InheritanceLink(child, parent) with TruthValue(strength, confidence). */
+int cog0_agent_add_inheritance(cog0_agent_t agent,
+                                const char*  child,
+                                const char*  parent,
+                                double       strength,
+                                double       confidence);
+
+/**
+ * Run cycle-safe shortest-path backward-chaining proof search child -> parent.
+ * Returns a malloc-allocated JSON string:
+ *   {"proved":bool,"strength":number,"confidence":number,"steps":[...]}
+ * Caller must free().
+ */
+char* cog0_agent_prove_inherits(cog0_agent_t agent,
+                                 const char*  child,
+                                 const char*  parent,
+                                 size_t       max_depth);
+
+/** Export complete agent state (AtomStore + hemisphere + goals/episodes) as JSON. Caller must free(). */
+char* cog0_agent_export_state(cog0_agent_t agent);
+
+/** Import complete agent state from JSON exported by cog0_agent_export_state(). Returns 1 on success. */
+int cog0_agent_import_state(cog0_agent_t agent, const char* json_state);
+
+/* -----------------------------------------------------------------------
  * Version
  */
 

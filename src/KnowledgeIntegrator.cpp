@@ -6,7 +6,7 @@
  */
 
 #include <algorithm>
-#include <set>
+#include <bitset>
 #include <sstream>
 
 #include "cog0/KnowledgeIntegrator.h"
@@ -45,7 +45,7 @@ size_t KnowledgeIntegrator::addKnowledge(const std::string& content,
         auto& e = _entries[it->second];
         e.strength   = std::max(e.strength, strength);
         e.confidence = std::max(e.confidence, confidence);
-        if (e.atom) e.atom->setTV(TruthValue{e.strength, e.confidence});
+        if (e.atom) _store->setTV(e.atom, TruthValue{e.strength, e.confidence});
         return it->second;
     }
 
@@ -55,8 +55,10 @@ size_t KnowledgeIntegrator::addKnowledge(const std::string& content,
     _entries[id]          = entry;
     _contentIndex[content] = id;
 
-    logger().debug("[KnowledgeIntegrator] Added " + knowledgeTypeName(type) +
-                   " knowledge: " + content);
+    if (logger().level() <= LogLevel::DEBUG) {
+        logger().debug("[KnowledgeIntegrator] Added " + knowledgeTypeName(type) +
+                       " knowledge: " + content);
+    }
     return id;
 }
 
@@ -91,18 +93,20 @@ Handle KnowledgeIntegrator::formConcept(const std::string& conceptName,
                                           const HandleVec& exemplars,
                                           double strength) {
     auto conceptNode = _store->addNode(AtomType::CONCEPT, conceptName);
-    conceptNode->setTV(TruthValue{strength, 0.9});
-    conceptNode->setSTI(strength);
+    _store->setTV(conceptNode, TruthValue{strength, 0.9});
+    _store->boostSTI(conceptNode, strength);
 
     // Create inheritance links from exemplars to the concept
     for (const auto& exemplar : exemplars) {
         if (!exemplar) continue;
         auto link = _store->addLink(AtomType::INHERITANCE, {exemplar, conceptNode});
-        link->setTV(TruthValue{strength, 0.8});
+        _store->setTV(link, TruthValue{strength, 0.8});
     }
 
-    logger().debug("[KnowledgeIntegrator] Formed concept: " + conceptName +
-                   " with " + std::to_string(exemplars.size()) + " exemplars");
+    if (logger().level() <= LogLevel::DEBUG) {
+        logger().debug("[KnowledgeIntegrator] Formed concept: " + conceptName +
+                       " with " + std::to_string(exemplars.size()) + " exemplars");
+    }
     return conceptNode;
 }
 
@@ -112,7 +116,7 @@ Handle KnowledgeIntegrator::assertRelation(const Handle& subject,
                                              double strength) {
     if (!subject || !object) return nullptr;
     auto link = _store->addLink(linkType, {subject, object});
-    link->setTV(TruthValue{strength, 0.9});
+    _store->setTV(link, TruthValue{strength, 0.9});
     return link;
 }
 
@@ -179,13 +183,13 @@ Handle KnowledgeIntegrator::toAtom(const KnowledgeEntry& entry) {
     if (atype == AtomType::CONCEPT || atype == AtomType::EVALUATION ||
         atype == AtomType::STATE) {
         auto node = _store->addNode(atype, "Knowledge:" + entry.content);
-        node->setTV(TruthValue{entry.strength, entry.confidence});
+        _store->setTV(node, TruthValue{entry.strength, entry.confidence});
         return node;
     }
 
     // For others, create a named concept and wrap in the link type later
     auto node = _store->addNode(AtomType::CONCEPT, "Knowledge:" + entry.content);
-    node->setTV(TruthValue{entry.strength, entry.confidence});
+    _store->setTV(node, TruthValue{entry.strength, entry.confidence});
     return node;
 }
 
@@ -193,23 +197,16 @@ double KnowledgeIntegrator::computeSimilarity(const Handle& a,
                                                const Handle& b) const {
     if (!a || !b) return 0.0;
     if (a == b) return 1.0;
-    // Jaccard character-set similarity: |A ∩ B| / |A ∪ B|
+    // Zero-allocation Jaccard character-set similarity using stack bitset<256>
     const std::string& sa = a->name();
     const std::string& sb = b->name();
     if (sa.empty() || sb.empty()) return 0.0;
-    std::set<char> setA(sa.begin(), sa.end());
-    std::set<char> setB(sb.begin(), sb.end());
-    std::set<char> intersection;
-    std::set<char> unionSet;
-    std::set_intersection(setA.begin(), setA.end(),
-                          setB.begin(), setB.end(),
-                          std::inserter(intersection, intersection.begin()));
-    std::set_union(setA.begin(), setA.end(),
-                   setB.begin(), setB.end(),
-                   std::inserter(unionSet, unionSet.begin()));
-    if (unionSet.empty()) return 0.0;
-    return static_cast<double>(intersection.size()) /
-           static_cast<double>(unionSet.size());
+    std::bitset<256> maskA, maskB;
+    for (unsigned char c : sa) maskA.set(c);
+    for (unsigned char c : sb) maskB.set(c);
+    const size_t uni = (maskA | maskB).count();
+    if (uni == 0) return 0.0;
+    return static_cast<double>((maskA & maskB).count()) / static_cast<double>(uni);
 }
 
 } // namespace cog0

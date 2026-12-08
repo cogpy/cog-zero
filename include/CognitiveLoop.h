@@ -83,7 +83,16 @@ public:
 
     // --- Stats ---
     [[nodiscard]] size_t cycleCount() const { return _cycleCount.load(); }
-    [[nodiscard]] CycleStats lastStats() const { return _lastStats; }
+    [[nodiscard]] uint64_t totalRulesFired() const { return _totalRulesFired.load(); }
+    [[nodiscard]] double avgCycleMs() const {
+        size_t c = _cycleCount.load();
+        return c > 0 ? (static_cast<double>(_totalCycleDurationUs.load()) / 1000.0) / static_cast<double>(c) : 0.0;
+    }
+    [[nodiscard]] size_t pendingTaskCount() const { return _taskMgr ? _taskMgr->pendingCount() : 0; }
+    [[nodiscard]] CycleStats lastStats() const {
+        std::lock_guard<std::mutex> lk(_statsMutex);
+        return _lastStats;
+    }
 
 private:
     void loopBody();
@@ -104,9 +113,11 @@ private:
     std::vector<PerceptInput> _perceptQueue;
 
     // Control
-    std::atomic<bool>   _running{false};
-    std::atomic<size_t> _cycleCount{0};
-    size_t              _maxCycles      = 0;
+    std::atomic<bool>     _running{false};
+    std::atomic<size_t>   _cycleCount{0};
+    std::atomic<uint64_t> _totalRulesFired{0};
+    std::atomic<uint64_t> _totalCycleDurationUs{0};
+    size_t                _maxCycles      = 0;
     std::chrono::milliseconds _cycleInterval{1000};
     std::thread         _loopThread;
 
@@ -133,6 +144,7 @@ private:
     PerceptionHook  _perceptionHook;
     ReflectionHook  _reflectionHook;
 
+    mutable std::mutex _statsMutex;
     CycleStats _lastStats;
 };
 
