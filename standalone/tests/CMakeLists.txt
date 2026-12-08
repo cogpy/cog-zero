@@ -34,6 +34,7 @@ add_executable(cog0_tests
     ${COG0_TEST_SRC}/test_action_logic_specializations.cpp
     ${COG0_TEST_SRC}/test_capi_native.cpp
     ${COG0_TEST_SRC}/test_generative_verifier.cpp
+    ${COG0_TEST_SRC}/test_link_grammar_nl.cpp
 )
 
 target_link_libraries(cog0_tests PRIVATE cog0lib)

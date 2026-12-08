@@ -23,6 +23,7 @@
 
 #include "ActionLogicCortex.h"
 #include "AtomStore.h"
+#include "LinkGrammarNL.h"
 #include "ReasoningEngine.h"
 #include "TinyCortexNN.h"
 
@@ -151,7 +152,8 @@ public:
                             const PsiStepResult& psi,
                             const std::string& userText,
                             TinyCortexNN* fallbackCortex = nullptr,
-                            const std::string& worldSummary = "");
+                            const std::string& worldSummary = "",
+                            LinkGrammarNL* linkGrammar = nullptr);
 
 private:
     std::vector<GhostRule> _rules;
@@ -231,14 +233,15 @@ public:
                                  TinyCortexNN* tinyCortex,
                                  const std::string& worldSummary,
                                  const std::string& userText,
-                                 CognitivePersona overridePersona);
+                                 CognitivePersona overridePersona,
+                                 LinkGrammarNL* linkGrammar = nullptr);
 
     CognitiveTurnResult converse(AtomStore& store,
                                  ReasoningEngine& reasoning,
                                  TinyCortexNN* tinyCortex,
                                  const std::string& worldSummary,
                                  const std::string& userText) {
-        return converse(store, reasoning, tinyCortex, worldSummary, userText, _persona);
+        return converse(store, reasoning, tinyCortex, worldSummary, userText, _persona, nullptr);
     }
 
 private:

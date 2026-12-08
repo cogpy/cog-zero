@@ -202,6 +202,13 @@ EvaBehaviorEngine& Agent::eva() {
     return cognitiveOrchestrator().eva();
 }
 
+LinkGrammarNL& Agent::linkGrammar() {
+    if (!_linkGrammar) {
+        _linkGrammar = std::make_shared<LinkGrammarNL>();
+    }
+    return *_linkGrammar;
+}
+
 void Agent::setPersona(CognitivePersona p) {
     _persona = p;
     if (_orchestrator) _orchestrator->setPersona(p);
@@ -222,7 +229,7 @@ CognitiveTurnResult Agent::converseCognitive(const std::string& userText,
                                              CognitivePersona overridePersona) {
     std::string summary = buildWorldSummary(6);
     return cognitiveOrchestrator().converse(
-        *_store, *_reasoning, _tinyCortex.get(), summary, userText, overridePersona);
+        *_store, *_reasoning, _tinyCortex.get(), summary, userText, overridePersona, &linkGrammar());
 }
 
 PretrainReport Agent::pretrainSubsystem(SubsystemId sub, size_t epochs, float lr) {

@@ -47,7 +47,7 @@ bool isActiveStandaloneRuntimeFile(const std::string& relUnix) {
         "src/CognitiveOperators.cpp", "src/NeuroSymbolicHemisphere.cpp",
         "src/OrchestratorSubsystems.cpp", "src/MatulaPSystem.cpp",
         "src/TinyCortexNN.cpp", "src/ActionLogicCortex.cpp",
-        "src/CognitiveSpecializations.cpp"
+        "src/CognitiveSpecializations.cpp", "src/LinkGrammarNL.cpp"
     };
     for (const char* s : kActiveSrc) {
         if (relUnix == s) return true;
@@ -332,6 +332,19 @@ GenerativeVerificationReport GenerativeVerifier::verifyAll(Agent& agent,
             ok = false;
             rep.failures.push_back({"Counterfactual", "MatulaPSystem",
                                     "Membrane readout invariant across counterfactual forcing"});
+        }
+
+        // 3d. LinkGrammarNL must produce distinct planar parse trees & Matula codes
+        auto& lg = agent.linkGrammar();
+        auto lgA = lg.process("The clever dog chases the red fox.");
+        auto lgB = lg.process("Is Socrates a mortal?");
+        if (!lgA.linkage.complete || !lgB.linkage.complete ||
+            !lgA.linkage.verifyPlanarity() || !lgB.linkage.verifyPlanarity() ||
+            lgA.linkage.matulaCode == lgB.linkage.matulaCode ||
+            lgA.relex.mood == lgB.relex.mood) {
+            ok = false;
+            rep.failures.push_back({"Counterfactual", "LinkGrammarNL",
+                                    "Planar parse trees or Matula encodings collapsed across counterfactual sentences"});
         }
 
         rep.counterfactualOk = ok;

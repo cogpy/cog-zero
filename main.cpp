@@ -54,11 +54,14 @@ using namespace cog0;
 struct CliArgs {
     bool     verbose     = false;
     bool     demo        = false;
+    bool     chatMode    = false;   // direct conversational chat shell (--chat)
+    bool     noPretrain  = false;   // skip startup cartridge pretraining in --chat mode
     bool     batch       = false;   // emit JSON status after script/eval; no interactive output
     bool     noColor     = false;   // disable ANSI colour output
     size_t   cycles      = 0;       // 0 = interactive
     int      monitorPort = -1;      // >= 0 enables MonitoringServer + WebSocket dashboard
     std::string name     = "cog0";
+    std::string persona;            // optional initial persona (default|psi|ghost|eva|full)
     std::string script;             // path to an rc-style script file
     std::string eval;               // single command string to execute
 };
@@ -69,9 +72,13 @@ CliArgs parseArgs(int argc, char** argv) {
         std::string arg = argv[i];
         if (arg == "--verbose" || arg == "-v") { a.verbose = true; }
         else if (arg == "--demo" || arg == "-d") { a.demo = true; }
+        else if (arg == "--chat" || arg == "-C") { a.chatMode = true; }
+        else if (arg == "--no-pretrain") { a.noPretrain = true; }
         else if (arg == "--batch" || arg == "-b") { a.batch = true; }
         else if (arg == "--no-color") { a.noColor = true; }
-        else if ((arg == "--cycles" || arg == "-c") && i + 1 < argc) {
+        else if ((arg == "--persona" || arg == "-p") && i + 1 < argc) {
+            a.persona = argv[++i];
+        } else if ((arg == "--cycles" || arg == "-c") && i + 1 < argc) {
             a.cycles = static_cast<size_t>(std::stoul(argv[++i]));
         } else if ((arg == "--name" || arg == "-n") && i + 1 < argc) {
             a.name = argv[++i];
@@ -96,6 +103,9 @@ CliArgs parseArgs(int argc, char** argv) {
                 "Options:\n"
                 "  -v, --verbose          Enable debug logging\n"
                 "  -d, --demo             Run built-in demo and exit\n"
+                "  -C, --chat             Launch direct natural-language chat shell (OpenPsi/GHOST/Eva)\n"
+                "  -p, --persona <mode>   Set initial persona (default|psi|ghost|eva|full)\n"
+                "      --no-pretrain      Skip startup cartridge pretraining in --chat mode\n"
                 "  -c, --cycles <N>       Run N cognitive cycles then exit\n"
                 "  -n, --name <name>      Set agent name (default: cog0)\n"
                 "  -s, --script <file>    Execute commands from a script file\n"
@@ -133,6 +143,10 @@ CliArgs parseArgs(int argc, char** argv) {
                 "  load-cartridge <s> <f> Load subsystem Action-Logic binary cartridge\n"
                 "  psi-status             Show OpenPsi urges, modulators, emotion & active goal\n"
                 "  ghost-rule <t>|<p>=><r> Register a live GHOST dialogue rule\n"
+                "  parse <sentence>       Link Grammar planar parse + ASCII arcs + RelEx/Atomese\n"
+                "  ingest <sentence>      Link Grammar parse + RelEx AtomStore ingestion + SuReal\n"
+                "  realize <concept>      SuReal English realization from AtomStore knowledge\n"
+                "  learn-grammar <s1|s2>  Unsupervised MI + planar MST disjunct induction\n"
                 "  verify-gen [repo_root] Run 4-source pure-C++ anti-mock & generativity audit\n"
                 "  train-cortex <q> => <a> Online-train TinyCortexNN in-process\n"
                 "  save-cortex <file>     Save TinyCortexNN binary checkpoint\n"
@@ -204,10 +218,11 @@ namespace col {
 static const char* const s_rlWords[] = {
     "achieve", "analogy", "atoms", "attend", "chat", "contradict", "converse", "cortex-bank",
     "ecan", "episode", "episodes", "evolve", "exit", "export", "ghost-rule", "goal", "goals",
-    "help", "import", "infer", "knowledge", "link", "load", "load-cartridge", "load-cortex",
-    "mode", "monitor", "percept", "persona", "physis", "predict", "pretrain", "prove",
-    "psi-status", "query", "quit", "rule", "run", "save", "save-cartridge", "save-cortex",
-    "status", "story", "task", "tokenize", "train-cortex", "verify-gen", nullptr
+    "help", "import", "infer", "ingest", "knowledge", "learn-grammar", "link", "load",
+    "load-cartridge", "load-cortex", "mode", "monitor", "parse", "percept", "persona",
+    "physis", "predict", "pretrain", "prove", "psi-status", "query", "quit", "realize",
+    "rule", "run", "save", "save-cartridge", "save-cortex", "status", "story", "task",
+    "tokenize", "train-cortex", "verify-gen", nullptr
 };
 
 static char* rl_generator(const char* text, int state) {
@@ -344,6 +359,10 @@ void printHelp() {
         "  psi-status                     Show OpenPsi urges, modulators, emotion & goal\n"
         "  ghost-rule <topic> | <pat> => <reply>\n"
         "                                 Add a live GHOST dialogue rule\n"
+        "  parse <sentence>               Link Grammar planar parse + ASCII arcs + RelEx/Atomese\n"
+        "  ingest <sentence>              Link Grammar parse + AtomStore ingest + SuReal paraphrase\n"
+        "  realize <concept>              SuReal surface realization from AtomStore knowledge\n"
+        "  learn-grammar <s1> | <s2> ...  Unsupervised MI + planar MST disjunct grammar induction\n"
         "  verify-gen [repo_root]         Run 4-source pure-C++ anti-mock & generativity audit\n"
         "  train-cortex <q> => <a>        Online-train TinyCortexNN in-process\n"
         "  save-cortex <file>             Save TinyCortexNN binary checkpoint\n"
@@ -1011,6 +1030,86 @@ bool executeCommand(const std::string& line,
         if (!quiet) {
             std::cout << rep.formatReport();
         }
+    } else if (cmd == "parse" || cmd == "ingest") {
+        std::string sent;
+        std::getline(iss, sent);
+        if (!sent.empty() && sent[0] == ' ') sent = sent.substr(1);
+        if (sent.empty()) {
+            std::cerr << col::red("Usage: " + cmd + " <sentence>") << "\n";
+            return true;
+        }
+        AtomStore* targetStore = (cmd == "ingest") ? &agent.atomStore() : nullptr;
+        auto nl = agent.linkGrammar().process(sent, targetStore);
+        if (!quiet) {
+            std::cout << col::boldYellow("=== Link Grammar Planar Parse (complete="
+                      + std::string(nl.linkage.complete ? "yes" : "partial")
+                      + ", planar=" + std::string(nl.linkage.verifyPlanarity() ? "yes" : "NO")
+                      + ", cost=" + std::to_string(nl.linkage.totalCost)
+                      + ", Matula=" + std::to_string(nl.linkage.matulaCode)
+                      + ", " + std::to_string(nl.elapsedMs) + " ms) ===") << "\n";
+            std::cout << nl.linkage.renderDiagram();
+            std::cout << "  " << col::boldCyan("RelEx: ") << nl.relex.summary() << "\n";
+            for (const auto& atm : nl.relex.atomeseForms) {
+                std::cout << "  " << col::green("Atomese: ") << atm << "\n";
+            }
+            if (!nl.realizedParaphrase.empty()) {
+                std::cout << "  " << col::yellow("SuReal: ") << nl.realizedParaphrase << "\n";
+            }
+            if (cmd == "ingest") {
+                std::cout << col::green("Ingested " + std::to_string(nl.atomsIngested)
+                          + " relation(s) into AtomStore.") << "\n";
+            }
+        }
+    } else if (cmd == "realize") {
+        std::string conceptName;
+        iss >> conceptName;
+        if (conceptName.empty()) {
+            std::cerr << col::red("Usage: realize <concept>") << "\n";
+            return true;
+        }
+        std::string text = SuRealGenerator::realizeConcept(agent.atomStore(), conceptName, 6);
+        if (!quiet) {
+            if (text.empty()) {
+                std::cout << col::yellow("No relations found in AtomStore for '" + conceptName + "'.") << "\n";
+            } else {
+                std::cout << col::boldCyan("[SuReal] ") << text << "\n";
+            }
+        }
+    } else if (cmd == "learn-grammar") {
+        std::string rest;
+        std::getline(iss, rest);
+        if (!rest.empty() && rest[0] == ' ') rest = rest.substr(1);
+        if (rest.empty()) {
+            std::cerr << col::red("Usage: learn-grammar <sentence1> | <sentence2> | ...") << "\n";
+            return true;
+        }
+        std::vector<std::string> corpus;
+        size_t pos = 0;
+        while (pos < rest.size()) {
+            size_t bar = rest.find('|', pos);
+            std::string piece = (bar == std::string::npos) ? rest.substr(pos) : rest.substr(pos, bar - pos);
+            size_t b = piece.find_first_not_of(" \t\r\n");
+            if (b != std::string::npos) {
+                size_t e = piece.find_last_not_of(" \t\r\n");
+                corpus.push_back(piece.substr(b, e - b + 1));
+            }
+            if (bar == std::string::npos) break;
+            pos = bar + 1;
+        }
+        auto rep = agent.linkGrammar().learnCorpus(corpus, 1);
+        if (!quiet) {
+            std::cout << col::boldYellow("=== Unsupervised MI + Planar MST Grammar Induction ===") << "\n";
+            std::cout << "  Sentences=" << rep.sentencesProcessed
+                      << "  Tokens=" << rep.tokensObserved
+                      << "  MST-Links=" << rep.linksInduced
+                      << "  DisjunctsInstalled=" << rep.disjunctsInstalled
+                      << "  DictVocab=" << agent.linkGrammar().dictionary().vocabularySize() << "\n";
+            for (size_t i = 0; i < std::min<size_t>(6, rep.topDisjuncts.size()); ++i) {
+                const auto& d = rep.topDisjuncts[i];
+                std::cout << "    " << col::green(d.word) << " : " << d.disjunct.toString()
+                          << "  (count=" << d.count << ", meanMI=" << d.meanMI << ")\n";
+            }
+        }
     } else if (cmd == "train-cortex") {
         std::string rest;
         std::getline(iss, rest);
@@ -1223,6 +1322,144 @@ int runScript(const std::string& path,
 }
 
 // -----------------------------------------------------------------------
+// chatLoop — direct conversational shell (plain text chats directly; /cmd for controls)
+
+void printChatShellHelp() {
+    std::cout << col::boldYellow("Chat Shell Shortcuts (type plain text to talk directly to cog0):") << "\n"
+              << "  /psi                           Show OpenPsi urges, modulators, emotion & goal\n"
+              << "  /bank                          Show all 8 n-m-...-n subsystem cartridges\n"
+              << "  /persona [default|psi|ghost|eva|full]\n"
+              << "                                 Show or switch active cognitive specialization\n"
+              << "  /teach <prompt> => <reply>     Online-train in-process TinyCortexNN with replay\n"
+              << "  /rule <topic> | <pat> => <r>   Register a live GHOST dialogue rule\n"
+              << "  /prove <a> <b>                 Backward-chain shortest inheritance proof\n"
+              << "  /parse <sentence>              Link Grammar planar parse + ASCII arcs + RelEx\n"
+              << "  /ingest <sentence>             Link Grammar parse + AtomStore ingest + SuReal\n"
+              << "  /realize <concept>             SuReal English realization from AtomStore\n"
+              << "  /learn-grammar <s1> | <s2>     Unsupervised MI + planar MST grammar induction\n"
+              << "  /atoms                         List atoms in AtomStore\n"
+              << "  /pretrain [epochs]             Re-pretrain all 8 cartridges from live AtomStore\n"
+              << "  /verify [repo_root]            Run pure-C++ 4-source GenerativeVerifier\n"
+              << "  /cmd <repl-command>            Execute any cog0 REPL command (save, load, ecan, ...)\n"
+              << "  /help                          Show this shortcut list\n"
+              << "  /quit  (or /exit, Ctrl-D)      Exit chat shell\n";
+}
+
+void chatLoop(std::unique_ptr<Agent>& agent,
+              std::unique_ptr<MonitoringServer>& monitor,
+              bool pretrainOnStart) {
+    if (agent->persona() == CognitivePersona::DEFAULT) {
+        agent->setPersona(CognitivePersona::FULL);
+    }
+
+    std::cout << col::boldCyan("============================================================") << "\n";
+    std::cout << col::boldCyan("  cog0 Native C++ Conversational Shell (Zero Python)") << "\n";
+    std::cout << col::boldCyan("  Persona: ") << col::green(personaName(agent->persona()))
+              << col::boldCyan("  |  Stack: ") << "OpenPsi -> GHOST -> Eva -> AtomStore + TinyCortexNN\n";
+    if (pretrainOnStart) {
+        auto reps = agent->pretrainAllSubsystems(30);
+        double totalMs = 0.0, meanAcc = 0.0;
+        for (const auto& r : reps) {
+            totalMs += r.elapsedMs;
+            meanAcc += r.finalAcc;
+        }
+        if (!reps.empty()) meanAcc /= static_cast<double>(reps.size());
+        std::cout << col::boldCyan("  Cartridges: ") << col::green("8/8 n-m-...-n specialists ready ")
+                  << "(acc=" << static_cast<int>(meanAcc * 100.0) << "%, "
+                  << static_cast<int>(totalMs) << " ms)\n";
+    }
+    std::cout << col::yellow("  Type naturally to chat. Try: 'hello', 'Socrates is a Human',") << "\n";
+    std::cout << col::yellow("  'Human is a Mortal', 'is Socrates a Mortal?', or '/help'.") << "\n";
+    std::cout << col::boldCyan("============================================================") << "\n";
+
+    auto dispatchLine = [&](const std::string& rawLine) -> bool {
+        std::string clean = rawLine;
+        if (clean.size() >= 3 &&
+            static_cast<unsigned char>(clean[0]) == 0xEF &&
+            static_cast<unsigned char>(clean[1]) == 0xBB &&
+            static_cast<unsigned char>(clean[2]) == 0xBF) {
+            clean.erase(0, 3);
+        }
+        size_t b = clean.find_first_not_of(" \t\r\n");
+        if (b == std::string::npos) return true;
+        size_t e = clean.find_last_not_of(" \t\r\n");
+        std::string line = clean.substr(b, e - b + 1);
+
+        if (line[0] == '/') {
+            std::istringstream ss(line.substr(1));
+            std::string scmd, rest;
+            ss >> scmd;
+            std::getline(ss, rest);
+            if (!rest.empty() && rest[0] == ' ') rest = rest.substr(1);
+            std::transform(scmd.begin(), scmd.end(), scmd.begin(),
+                           [](unsigned char c) { return std::tolower(c); });
+
+            if (scmd == "quit" || scmd == "exit" || scmd == "q") return false;
+            if (scmd == "help" || scmd == "?") { printChatShellHelp(); return true; }
+            if (scmd == "psi")      return executeCommand("psi-status", agent, monitor);
+            if (scmd == "bank")     return executeCommand("cortex-bank", agent, monitor);
+            if (scmd == "persona")  return executeCommand("persona " + rest, agent, monitor);
+            if (scmd == "teach")    return executeCommand("train-cortex " + rest, agent, monitor);
+            if (scmd == "rule")     return executeCommand("ghost-rule " + rest, agent, monitor);
+            if (scmd == "prove")    return executeCommand("prove " + rest, agent, monitor);
+            if (scmd == "atoms")    return executeCommand("atoms", agent, monitor);
+            if (scmd == "pretrain") return executeCommand("pretrain all " + (rest.empty() ? "35" : rest), agent, monitor);
+            if (scmd == "verify")   return executeCommand("verify-gen " + rest, agent, monitor);
+            if (scmd == "cmd")      return executeCommand(rest, agent, monitor);
+            // Allow any native cog0 command directly via /<command>
+            return executeCommand(line.substr(1), agent, monitor);
+        }
+
+        // Plain text -> direct conversational turn using active persona
+        if (agent->persona() == CognitivePersona::DEFAULT) {
+            return executeCommand("chat " + line, agent, monitor);
+        }
+        auto turn = agent->converseCognitive(line, agent->persona());
+        std::cout << col::boldCyan("cog0 [" + turn.psi.emotionLabel
+                  + " | " + turn.ghost.matchedRuleId + "]> ")
+                  << turn.reply << "\n";
+        if (turn.persona == CognitivePersona::FULL) {
+            std::cout << col::yellow("  " + turn.eva.toTelemetryLine()) << "\n";
+            std::cout << col::yellow("  [ISA] ");
+            for (size_t i = 0; i < turn.actionLogicTrace.size(); ++i) {
+                if (i > 0) std::cout << " -> ";
+                std::cout << turn.actionLogicTrace[i];
+            }
+            std::cout << " (" << turn.elapsedMs << " ms)\n";
+        }
+        return true;
+    };
+
+    const std::string promptStr = col::green("you>") + " ";
+#ifdef COG0_HAVE_READLINE
+    char* raw;
+    while ((raw = ::readline(promptStr.c_str())) != nullptr) {
+        std::string line(raw);
+        if (!line.empty()) ::add_history(raw);
+        ::free(raw);
+        if (!dispatchLine(line)) {
+            std::cout << "Goodbye.\n";
+            break;
+        }
+    }
+    if (!raw) std::cout << "\n";
+#else
+    std::string line;
+    while (true) {
+        std::cout << promptStr << std::flush;
+        if (!std::getline(std::cin, line)) {
+            std::cout << "\n";
+            break;
+        }
+        if (!dispatchLine(line)) {
+            std::cout << "Goodbye.\n";
+            break;
+        }
+    }
+#endif
+}
+
+// -----------------------------------------------------------------------
 // interactiveLoop
 
 void interactiveLoop(std::unique_ptr<Agent>& agent,
@@ -1269,13 +1506,22 @@ int main(int argc, char** argv) {
     cfg.name    = args.name;
     cfg.verbose = args.verbose;
 
-    // In batch mode, suppress INFO/DEBUG log lines so only JSON goes to stdout
-    if (args.batch) logger().setLevel(LogLevel::WARN);
+    // In batch or chat mode, suppress noisy INFO startup logs unless --verbose is set
+    if (args.batch || (args.chatMode && !args.verbose)) logger().setLevel(LogLevel::WARN);
 
     // Colour: disabled in batch mode, when stdout is not a TTY, or by --no-color.
     col::init(args.noColor || args.batch);
 
     auto agent = std::make_unique<Agent>(cfg);
+    if (!args.persona.empty()) {
+        CognitivePersona p{};
+        if (!parsePersona(args.persona, p)) {
+            std::cerr << "cog0: unknown persona '" << args.persona
+                      << "' (expected default|psi|ghost|eva|full)\n";
+            return 1;
+        }
+        agent->setPersona(p);
+    }
     std::unique_ptr<MonitoringServer> monitor;
 
     if (args.monitorPort >= 0 && args.monitorPort <= 65535) {
@@ -1334,6 +1580,12 @@ int main(int argc, char** argv) {
         logger().info("[main] Running " + std::to_string(args.cycles) + " cycles");
         agent->runCycles(args.cycles);
         std::cout << agent->statusReport();
+        if (monitor) monitor->stop();
+        return 0;
+    }
+
+    if (args.chatMode) {
+        chatLoop(agent, monitor, !args.noPretrain);
         if (monitor) monitor->stop();
         return 0;
     }

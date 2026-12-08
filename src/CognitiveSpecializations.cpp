@@ -479,7 +479,8 @@ GhostTurnResult GhostEngine::respond(AtomStore& store,
                                      const PsiStepResult& psi,
                                      const std::string& userText,
                                      TinyCortexNN* fallbackCortex,
-                                     const std::string& worldSummary) {
+                                     const std::string& worldSummary,
+                                     LinkGrammarNL* linkGrammar) {
     GhostTurnResult res;
 
     // 1. Build GHOST state vector + fold in OpenPsi bottleneck latent!
@@ -598,7 +599,62 @@ GhostTurnResult GhostEngine::respond(AtomStore& store,
         }
     }
 
-    // 3c. Fact assertion "<A> is a <B>" (guard against questions ending with '?')
+    // 3c. Link Grammar + RelEx/R2L deep grammatical understanding (preferred over naive "* is a *" string splitting)
+    if (linkGrammar != nullptr) {
+        auto nl = linkGrammar->process(userText, nullptr);
+        const bool knownVerb = !nl.relex.mainVerb.empty() &&
+                               linkGrammar->dictionary().hasExactWord(toLowerAscii(nl.relex.mainVerb));
+        if (nl.linkage.complete && !nl.relex.relations.empty() &&
+            (knownVerb || nl.linkage.totalCost < 0.35f)) {
+            if (nl.relex.mood == SentenceMood::YES_NO_QUESTION ||
+                nl.relex.mood == SentenceMood::WH_QUESTION) {
+                std::string ans = linkGrammar->answerQuestion(nl.relex, store, reasoning);
+                if (!ans.empty()) {
+                    _activeTopic          = "knowledge";
+                    res.matchedRuleId     = "ghost_lg_relex_qa";
+                    res.activeTopic       = _activeTopic;
+                    res.usedKnowledgeBase = true;
+                    if (!nl.relex.subject.empty()) res.captures.push_back(nl.relex.subject);
+                    res.instruction.op    = ActionOpcode::GHOST_QUERY_KB;
+                    res.instruction.args  = {"LG", nl.relex.subject.empty() ? nl.relex.mainVerb : nl.relex.subject};
+                    res.reply             = ans;
+                    return res;
+                }
+            } else if (nl.relex.mood == SentenceMood::DECLARATIVE && !nl.relex.atomeseForms.empty()) {
+                // Only intercept declarative ingestion if no custom user rule explicitly matches
+                bool customRuleMatch = false;
+                for (const auto& rule : _rules) {
+                    if (rule.id.rfind("ghost_", 0) == 0) continue; // skip built-in seeds
+                    std::vector<std::string> tmpCaps;
+                    if (matchPattern(rule.pattern, userText, tmpCaps)) {
+                        customRuleMatch = true;
+                        break;
+                    }
+                }
+                if (!customRuleMatch) {
+                    size_t ingested = RelExExtractor::ingestToAtomStore(nl.relex, store);
+                    if (ingested > 0) {
+                        _activeTopic          = "knowledge";
+                        res.matchedRuleId     = "ghost_lg_relex_ingest";
+                        res.activeTopic       = _activeTopic;
+                        res.usedKnowledgeBase = true;
+                        if (!nl.relex.subject.empty()) res.captures.push_back(nl.relex.subject);
+                        res.instruction.op    = ActionOpcode::GHOST_UTTER;
+                        res.instruction.args  = {"LG_INGEST", std::to_string(ingested)};
+                        std::ostringstream oss;
+                        oss << "Parsed via Link Grammar (Matula=" << nl.linkage.matulaCode
+                            << ", " << ingested << " AtomStore relation(s)): ";
+                        if (!nl.realizedParaphrase.empty()) oss << nl.realizedParaphrase;
+                        else oss << nl.relex.summary();
+                        res.reply = oss.str();
+                        return res;
+                    }
+                }
+            }
+        }
+    }
+
+    // 3d. Fallback fact assertion "<A> is a <B>" when Link Grammar wasn't attached or parse was partial
     if (userText.find('?') == std::string::npos &&
         (matchPattern("* is a *", userText, caps) || matchPattern("* is an *", userText, caps))) {
         if (caps.size() >= 2 && !caps[0].empty() && !caps[1].empty() &&
@@ -813,7 +869,8 @@ CognitiveTurnResult CognitiveOrchestrator::converse(AtomStore& store,
                                                     TinyCortexNN* tinyCortex,
                                                     const std::string& worldSummary,
                                                     const std::string& userText,
-                                                    CognitivePersona overridePersona) {
+                                                    CognitivePersona overridePersona,
+                                                    LinkGrammarNL* linkGrammar) {
     auto t0 = std::chrono::steady_clock::now();
 
     CognitiveTurnResult out;
@@ -823,8 +880,8 @@ CognitiveTurnResult CognitiveOrchestrator::converse(AtomStore& store,
     out.psi = _psi.step(store, _bank, userText, 0.25f);
     out.actionLogicTrace.push_back(ActionLogicISA::formatSExpr(out.psi.instruction));
 
-    // 2. GHOST dialogue & AtomSpace grounding step (with OPENPSI -> GHOST latent handoff)
-    out.ghost = _ghost.respond(store, reasoning, _bank, out.psi, userText, tinyCortex, worldSummary);
+    // 2. GHOST dialogue & AtomSpace grounding step (with OPENPSI -> GHOST latent handoff + LinkGrammarNL)
+    out.ghost = _ghost.respond(store, reasoning, _bank, out.psi, userText, tinyCortex, worldSummary, linkGrammar);
     out.actionLogicTrace.push_back(ActionLogicISA::formatSExpr(out.ghost.instruction));
 
     // Feed competence / certainty reward back into OpenPsi

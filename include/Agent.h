@@ -27,6 +27,7 @@
 #include "TinyCortexNN.h"
 #include "ActionLogicCortex.h"
 #include "CognitiveSpecializations.h"
+#include "LinkGrammarNL.h"
 
 namespace cog0 {
 
@@ -75,6 +76,7 @@ public:
     OpenPsiEngine&         openPsi();
     GhostEngine&           ghost();
     EvaBehaviorEngine&     eva();
+    LinkGrammarNL&         linkGrammar();
 
     /// Switch or query active cognitive persona (default|psi|ghost|eva|full).
     void setPersona(CognitivePersona p);
@@ -176,6 +178,7 @@ private:
     std::shared_ptr<LlmCortexClient>   _cortex;
     std::shared_ptr<TinyCortexNN>      _tinyCortex;
     std::shared_ptr<CognitiveOrchestrator> _orchestrator;
+    std::shared_ptr<LinkGrammarNL>     _linkGrammar;
     CognitivePersona                   _persona = CognitivePersona::DEFAULT;
 
     void buildDefaultRules();
